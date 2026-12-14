@@ -1,3 +1,5 @@
+use mimalloc::MiMalloc;
+
 mod args;
 #[cfg(not(feature = "tui"))]
 mod cli;
