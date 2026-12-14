@@ -13,8 +13,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust Nightly toolchain (required for portable_simd)
+        uses: dtolnay/rust-toolchain@nightly
 
       - name: Build sparrow.exe (Broadwell AVX2 + SIMD + No intermediate SVGs)
         env:
