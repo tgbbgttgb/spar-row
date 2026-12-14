@@ -1,13 +1,29 @@
-name: Build Sparrow EXE
-on: [workflow_dispatch]
+name: Build Optimized Sparrow (Broadwell + SIMD)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup update stable
-      - run: cargo build --release --features=only_final_svg
-      - uses: actions/upload-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build sparrow.exe (Broadwell AVX2 + SIMD + No intermediate SVGs)
+        env:
+          RUSTFLAGS: "-C target-cpu=broadwell"
+        run: cargo build --release --package sparrow-cli --bin sparrow --features "simd only_final_svg"
+
+      - name: Upload sparrow.exe artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: sparrow-windows
-          path: target/release/*.exe
+          name: sparrow-broadwell-simd
+          path: target/release/sparrow.exe
+
