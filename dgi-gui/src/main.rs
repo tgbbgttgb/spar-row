@@ -9,7 +9,8 @@ static GLOBAL: MiMalloc = MiMalloc;
 fn main() {
     println!("dgi-nester поддерживается только в Windows.");
 }
-
+#[cfg(windows)]
+mod app_win {
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
