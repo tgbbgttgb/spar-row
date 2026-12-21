@@ -1,4 +1,4 @@
-name: Build Optimized Sparrow (Broadwell + SIMD)
+name: Build DGI-Nester (Rust + Sparrow Broadwell SIMD)
 
 on:
   workflow_dispatch:
@@ -16,16 +16,16 @@ jobs:
       - name: Install Rust Nightly toolchain (required for portable_simd)
         uses: dtolnay/rust-toolchain@nightly
 
-      - name: Build sparrow.exe (Broadwell AVX2 + SIMD + No intermediate SVGs)
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build dgi-nester.exe (Broadwell AVX2 + SIMD)
         env:
           RUSTFLAGS: "-C target-cpu=broadwell"
-        run: cargo build --release --package sparrow-cli --bin sparrow --features "simd only_final_svg"
+        run: cargo build --release --package dgi-gui --bin dgi-nester --features "simd"
 
-      - name: Upload sparrow.exe artifact
+      - name: Upload dgi-nester.exe artifact
         uses: actions/upload-artifact@v5
         with:
-          name: sparrow-broadwell-simd
-          path: target/release/sparrow.exe
-
-
-
+          name: dgi-nester-broadwell-simd
+          path: target/release/dgi-nester.exe
