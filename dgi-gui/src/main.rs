@@ -9,8 +9,7 @@ static GLOBAL: MiMalloc = MiMalloc;
 fn main() {
     println!("dgi-nester поддерживается только в Windows.");
 }
-#[cfg(windows)]
-mod app_win {
+
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
@@ -33,6 +32,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(windows)]
 mod app_win {
+
     use crate::clipboard::{read_emf_from_clipboard, write_layout_to_clipboard};
     use crate::geometry::{generate_hpgl, split_paths_into_items};
     use crate::model::{
@@ -397,7 +397,7 @@ mod app_win {
                                     }
                                 }
                                 if ui.button("Авто-ряд (X+)").clicked() {
-                                    let mut cx = 0.0;
+                                    let mut cx = 0.0_f64;
                                     for it in &mut self.items {
                                         it.x = cx;
                                         it.y = 0.0;
@@ -468,7 +468,7 @@ mod app_win {
                         ui.heading("5. Отправка на каттер");
                         ui.horizontal(|ui| {
                             if ui.button("Квадрат 2×2 см").clicked() {
-                                let s = (20.0 * self.settings.hpgl_scale).round() as i64;
+                                let s = (20.0_f64 * self.settings.hpgl_scale).round() as i64;
                                 self.plotter.send_hpgl(format!("IN;SP1;PU0,0;PD{},0,{},{},0,{},0,0;PU0,0;", s, s, s, s), self.settings.clone());
                             }
                             if ui.button("Обводка габаритов").clicked() && !self.items.is_empty() {
@@ -619,4 +619,4 @@ mod app_win {
         }
     }
 }
-}
+
