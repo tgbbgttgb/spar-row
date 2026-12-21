@@ -1,15 +1,20 @@
 use crate::intel_cat::{apply_process_affinity, configure_l3_cat, detect_cpu_topology};
 use crate::model::{get_total_bounds, simplify_closed_polygon, transform_item_by_sparrow, AppSettings, CutItem};
-use jagua_rs::io::ext_repr::{ExtItem, ExtRotation, ExtShape, ExtTransformation};
+use jagua_rs::io::ext_repr::ExtTransformation;
 use jagua_rs::io::import::Importer;
+use jagua_rs::probs::spp::entities::SPSolution;
 use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
 use rand::rngs::Xoshiro256PlusPlus;
 use rand::SeedableRng;
 use sparrow::config::{ShrinkDecayStrategy, DEFAULT_SPARROW_CONFIG};
-use sparrow::consts::{DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO, DEFAULT_FAIL_DECAY_RATIO_CMPR, DEFAULT_MAX_CONSEQ_FAILS_EXPL};
+use sparrow::consts::{
+    DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO, DEFAULT_FAIL_DECAY_RATIO_CMPR,
+    DEFAULT_MAX_CONSEQ_FAILS_EXPL,
+};
 use sparrow::optimizer::optimize;
 use sparrow::util::listener::{ReportType, SolutionListener};
 use sparrow::util::terminator::Terminator;
+use sparrow::EPOCH;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -35,7 +40,7 @@ impl Terminator for GuiTerminator {
 
 struct SilentListener;
 impl SolutionListener for SilentListener {
-    fn report(&mut self, _: ReportType, _: &jagua_rs::probs::spp::entities::SPSolution, _: &jagua_rs::probs::spp::entities::SPInstance) {}
+    fn report(&mut self, _report_type: ReportType, _solution: &SPSolution) {}
 }
 
 #[derive(Clone)]
@@ -87,17 +92,15 @@ impl NestingController {
             let spacing = settings.margin_mm.max(0.0);
             let simpl_tol = if settings.simplify_enabled { settings.simplify_tol_mm.max(0.0) } else { 0.0 };
 
-            let allowed_orientations = if settings.rot_step_deg == 0 {
-                ExtRotation::Discrete(vec![0.0])
+            let rot_json = if settings.rot_step_deg == 0 {
+                r#"{"mode": "fixed", "angle": 0}"#.to_string()
             } else if settings.rot_step_deg < 0 {
-                ExtRotation::Continuous
+                r#"{"mode": "continuous"}"#.to_string()
             } else {
-                let step = settings.rot_step_deg.max(1) as usize;
-                let angles: Vec<f32> = (0..360).step_by(step).map(|a| (a as f32).to_radians()).collect();
-                ExtRotation::Discrete(angles)
+                format!(r#"{{"mode": "stepped", "step": {}}}"#, settings.rot_step_deg.max(1))
             };
 
-            let mut ext_items = Vec::new();
+            let mut items_json = String::new();
             let mut valid_indices = Vec::new();
 
             for (idx, obj) in items.iter().enumerate() {
@@ -114,18 +117,27 @@ impl NestingController {
                 if simpl_tol > 0.0 && pts.len() > 8 {
                     pts = simplify_closed_polygon(&pts, simpl_tol);
                 }
-                let poly_f32: Vec<[f32; 2]> = pts.iter().map(|p| [p.x as f32, p.y as f32]).collect();
-                ext_items.push(ExtItem {
-                    id: valid_indices.len() as u64,
-                    demand: 1,
-                    allowed_orientations: allowed_orientations.clone(),
-                    shape: ExtShape::SimplePolygon(poly_f32),
-                    min_quality: None,
-                });
+
+                let mut pts_str = String::new();
+                for (i, p) in pts.iter().enumerate() {
+                    if i > 0 {
+                        pts_str.push_str(", ");
+                    }
+                    pts_str.push_str(&format!("[{:.4}, {:.4}]", p.x, p.y));
+                }
+
+                if !valid_indices.is_empty() {
+                    items_json.push_str(",\n");
+                }
+                items_json.push_str(&format!(
+                    r#"    {{ "id": {}, "demand": 1, "shape": {{ "type": "simple_polygon", "data": [{}] }}, "orientation": {{ "rotation": {} }} }}"#,
+                    valid_indices.len(),
+                    pts_str,
+                    rot_json
+                ));
                 valid_indices.push(idx);
             }
-
-            if ext_items.is_empty() {
+            if valid_indices.is_empty() {
                 *ctrl.status.lock().unwrap() = "Ошибка: нет замкнутых контуров для раскладки".to_string();
                 if cat_applied { let _ = configure_l3_cat(false, &topo, 18); }
                 apply_process_affinity(&topo, false);
@@ -133,12 +145,22 @@ impl NestingController {
                 return;
             }
 
+            let in_memory_json = format!(
+                "{{\n  \"name\": \"dgi_task\",\n  \"strip_height\": {:.4},\n  \"min_item_separation\": {:.4},\n  \"items\": [\n{}\n  ]\n}}",
+                strip_h, spacing, items_json
+            );
+
             *ctrl.status.lock().unwrap() = format!("Sparrow ({} физ. яд.{}): расчёт {} с...", topo.workers, mode_tag, settings.time_sec);
 
-            let ext_instance = ExtSPInstance {
-                name: "dgi_task".to_string(),
-                strip_height: strip_h as f32,
-                items: ext_items,
+            let ext_instance: ExtSPInstance = match serde_json::from_str(&in_memory_json) {
+                Ok(inst) => inst,
+                Err(e) => {
+                    *ctrl.status.lock().unwrap() = format!("Ошибка формата задачи: {}", e);
+                    if cat_applied { let _ = configure_l3_cat(false, &topo, 18); }
+                    apply_process_affinity(&topo, false);
+                    ctrl.is_running.store(false, Ordering::Relaxed);
+                    return;
+                }
             };
 
             let mut config = DEFAULT_SPARROW_CONFIG;
@@ -150,10 +172,7 @@ impl NestingController {
             config.expl_cfg.max_conseq_failed_attempts = Some(DEFAULT_MAX_CONSEQ_FAILS_EXPL);
             config.cmpr_cfg.shrink_decay = ShrinkDecayStrategy::FailureBased(DEFAULT_FAIL_DECAY_RATIO_CMPR);
 
-            let mut importer = Importer::new(config.cde_config, config.poly_simpl_tolerance, config.narrow_concavity_cutoff_ratio);
-            if spacing > 0.0 {
-                importer.set_min_item_separation(spacing as f32);
-            }
+            let importer = Importer::new(config.cde_config, config.poly_simpl_tolerance, config.narrow_concavity_cutoff_ratio);
 
             let t_start = Instant::now();
             match jagua_rs::probs::spp::io::import_instance(&importer, &ext_instance) {
@@ -162,7 +181,7 @@ impl NestingController {
                     let mut listener = SilentListener;
                     let mut terminator = GuiTerminator { stop_flag: ctrl.stop_flag.clone(), timeout: None };
 
-                    let solution = optimize(
+                    match optimize(
                         instance.clone(),
                         rng,
                         &mut listener,
@@ -170,39 +189,49 @@ impl NestingController {
                         &config.expl_cfg,
                         &config.cmpr_cfg,
                         None,
-                    );
+                    ) {
+                        Ok(solution) => {
+                            let ext_sol = jagua_rs::probs::spp::io::export(&solution, *EPOCH);
+                            let mut new_items = Vec::new();
+                            let mut used = vec![false; items.len()];
 
-                    let ext_sol = jagua_rs::probs::spp::io::export(&solution, *sparrow::EPOCH);
-                    let mut new_items = Vec::new();
-                    let mut used = vec![false; items.len()];
+                            for pi in &ext_sol.placed_items {
+                                let v_idx = pi.item_id as usize;
+                                if let Some(&orig_idx) = valid_indices.get(v_idx) {
+                                    let ExtTransformation { translation, rotation } = pi.transformation;
+                                    let mut placed = transform_item_by_sparrow(
+                                        &items[orig_idx],
+                                        translation[0] as f64,
+                                        translation[1] as f64,
+                                        rotation as f64,
+                                    );
+                                    placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
+                                    new_items.push(placed);
+                                    used[orig_idx] = true;
+                                }
+                            }
+                            for (idx, obj) in items.into_iter().enumerate() {
+                                if !used[idx] {
+                                    new_items.push(obj);
+                                }
+                            }
 
-                    for pi in &ext_sol.placed_items {
-                        let v_idx = pi.item_id as usize;
-                        if let Some(&orig_idx) = valid_indices.get(v_idx) {
-                            let ExtTransformation { translation, rotation } = pi.transformation;
-                            let mut placed = transform_item_by_sparrow(&items[orig_idx], translation[0] as f64, translation[1] as f64, rotation as f64);
-                            placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
-                            new_items.push(placed);
-                            used[orig_idx] = true;
+                            let b = get_total_bounds(&new_items);
+                            let dens = (solution.density(&instance) * 100.0) as f64;
+                            let elapsed = t_start.elapsed().as_secs_f64();
+                            *ctrl.status.lock().unwrap() = format!(
+                                "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% ({:.1} с)",
+                                mode_tag, ext_sol.placed_items.len(), b.max_x / 10.0, dens, elapsed
+                            );
+                            *ctrl.result_items.lock().unwrap() = Some(new_items);
+                        }
+                        Err(e) => {
+                            *ctrl.status.lock().unwrap() = format!("Ошибка расчёта Sparrow: {}", e);
                         }
                     }
-                    for (idx, obj) in items.into_iter().enumerate() {
-                        if !used[idx] {
-                            new_items.push(obj);
-                        }
-                    }
-
-                    let b = get_total_bounds(&new_items);
-                    let dens = (solution.density(&instance) * 100.0) as f64;
-                    let elapsed = t_start.elapsed().as_secs_f64();
-                    *ctrl.status.lock().unwrap() = format!(
-                        "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% ({:.1} с)",
-                        mode_tag, ext_sol.placed_items.len(), b.max_x / 10.0, dens, elapsed
-                    );
-                    *ctrl.result_items.lock().unwrap() = Some(new_items);
                 }
                 Err(e) => {
-                    *ctrl.status.lock().unwrap() = format!("Ошибка геометрии Sparrow: {}", e);
+                    *ctrl.status.lock().unwrap() = format!("Ошибка импорта геометрии: {}", e);
                 }
             }
 
