@@ -137,7 +137,7 @@ impl NestingController {
                 ));
                 valid_indices.push(idx);
             }
-            if valid_indices.is_empty() {
+                       if valid_indices.is_empty() {
                 *ctrl.status.lock().unwrap() = "Ошибка: нет замкнутых контуров для раскладки".to_string();
                 if cat_applied { let _ = configure_l3_cat(false, &topo, 18); }
                 apply_process_affinity(&topo, false);
@@ -164,7 +164,6 @@ impl NestingController {
             };
 
             let mut config = DEFAULT_SPARROW_CONFIG;
-            config.cde_config.item_surrogate_config.n_pole_limits = [(64, 0.0), (16, 0.1)];
             config.expl_cfg.separator_config.n_workers = topo.workers;
             config.cmpr_cfg.separator_config.n_workers = topo.workers;
             config.expl_cfg.time_limit = Duration::from_secs(settings.time_sec).mul_f32(DEFAULT_EXPLORE_TIME_RATIO);
@@ -182,7 +181,7 @@ impl NestingController {
                     let mut terminator = GuiTerminator { stop_flag: ctrl.stop_flag.clone(), timeout: None };
 
                     match optimize(
-                        instance.clone(),
+                        instance,
                         rng,
                         &mut listener,
                         &mut terminator,
@@ -195,14 +194,14 @@ impl NestingController {
                             let mut new_items = Vec::new();
                             let mut used = vec![false; items.len()];
 
-                            for pi in &ext_sol.placed_items {
+                            for pi in &ext_sol.layout.placed_items {
                                 let v_idx = pi.item_id as usize;
                                 if let Some(&orig_idx) = valid_indices.get(v_idx) {
-                                    let ExtTransformation { translation, rotation } = pi.transformation;
+                                    let ExtTransformation { translation, rotation, .. } = pi.transformation;
                                     let mut placed = transform_item_by_sparrow(
                                         &items[orig_idx],
-                                        translation[0] as f64,
-                                        translation[1] as f64,
+                                        translation.0 as f64,
+                                        translation.1 as f64,
                                         rotation as f64,
                                     );
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
@@ -217,11 +216,11 @@ impl NestingController {
                             }
 
                             let b = get_total_bounds(&new_items);
-                            let dens = (solution.density(&instance) * 100.0) as f64;
+                            let dens = (solution.density() * 100.0) as f64;
                             let elapsed = t_start.elapsed().as_secs_f64();
                             *ctrl.status.lock().unwrap() = format!(
                                 "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% ({:.1} с)",
-                                mode_tag, ext_sol.placed_items.len(), b.max_x / 10.0, dens, elapsed
+                                mode_tag, ext_sol.layout.placed_items.len(), b.max_x / 10.0, dens, elapsed
                             );
                             *ctrl.result_items.lock().unwrap() = Some(new_items);
                         }
