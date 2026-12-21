@@ -18,15 +18,16 @@ log.workspace = true
 anyhow.workspace = true
 ordered-float.workspace = true
 rayon.workspace = true
+roxmltree = "0.20"
+mimalloc = { version = "0.1", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 rfd = "0.15"
 serialport = "4.7"
-roxmltree = "0.20"
-mimalloc = { version = "0.1", default-features = false }
 libloading = "0.8"
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.58"
 features = [
     "Win32_Foundation",
