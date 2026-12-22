@@ -143,6 +143,7 @@ impl NestingController {
                 ));
                 valid_indices.push(idx);
             }
+
             if valid_indices.is_empty() {
                 *ctrl.status.lock().unwrap() = "Ошибка: нет замкнутых контуров для раскладки".to_string();
                 if cat_applied { let _ = configure_l3_cat(false, &topo, 18); }
@@ -150,7 +151,6 @@ impl NestingController {
                 ctrl.is_running.store(false, Ordering::Relaxed);
                 return;
             }
-
             let in_memory_json = format!(
                 "{{\n  \"name\": \"dgi_task\",\n  \"strip_height\": {:.4},\n  \"min_item_separation\": {:.4},\n  \"items\": [\n{}\n  ]\n}}",
                 strip_h, spacing, items_json
@@ -223,13 +223,14 @@ impl NestingController {
                                 }
                             }
 
+                            let placed_count = used.iter().filter(|&&u| u).count();
                             let b = get_total_bounds(&new_items);
                             let dens = (solution.density() * 100.0) as f64;
                             let elapsed = t_start.elapsed().as_secs_f64();
                             let rate = if elapsed > 0.0 { listener.updates as f64 / elapsed } else { 0.0 };
                             *ctrl.status.lock().unwrap() = format!(
-                                "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% | {:.0} шагов/с ({:.1} с)",
-                                mode_tag, new_items.len() - used.iter().filter(|&&u| !u).count(), b.max_x / 10.0, dens, rate, elapsed
+                                "Sparrow{}: {}/{} дет. | {:.2} см | Плотн: {:.1}% | {:.0} шагов/с ({:.1} с)",
+                                mode_tag, placed_count, valid_indices.len(), b.max_x / 10.0, dens, rate, elapsed
                             );
                             *ctrl.result_items.lock().unwrap() = Some(new_items);
                         }
@@ -257,16 +258,29 @@ fn extract_svg_placements(svg_text: &str) -> Vec<(usize, [f64; 6])> {
     let Ok(doc) = Document::parse(svg_text) else {
         return res;
     };
+
     for node in doc.descendants() {
-        if node.tag_name().name() != "use" {
-            continue;
+        let tag = node.tag_name().name();
+        if tag == "use" {
+            let href_val = node
+                .attributes()
+                .find(|a| a.name().ends_with("href"))
+                .map(|a| a.value());
+            let Some(val) = href_val else { continue };
+            let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
+            let Ok(item_id) = digits.parse::<usize>() else { continue };
+
+            let mut mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            if let Some(parent) = node.parent() {
+                if let Some(ptr) = parent.attribute("transform") {
+                    mat = mul_mat(mat, parse_transform_str(ptr));
+                }
+            }
+            if let Some(tr) = node.attribute("transform") {
+                mat = mul_mat(mat, parse_transform_str(tr));
+            }
+            res.push((item_id, mat));
         }
-        let href = node.attribute("href").or_else(|| node.attribute(("http://w3.org", "href")));
-        let Some(href_val) = href else { continue };
-        let id_str = href_val.trim_start_matches('#').trim_start_matches("item_");
-        let Ok(item_id) = id_str.parse::<usize>() else { continue };
-        let mat = node.attribute("transform").map(parse_transform_str).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-        res.push((item_id, mat));
     }
     res
 }
