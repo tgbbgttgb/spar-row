@@ -38,9 +38,30 @@ impl Terminator for GuiTerminator {
     }
 }
 
-struct SilentListener;
-impl SolutionListener for SilentListener {
-    fn report(&mut self, _report_type: ReportType, _solution: &SPSolution) {}
+struct LiveGuiListener {
+    status: Arc<Mutex<String>>,
+    mode_tag: String,
+    workers: usize,
+    t_start: Instant,
+    updates: usize,
+}
+
+impl SolutionListener for LiveGuiListener {
+    fn report(&mut self, report_type: ReportType, solution: &SPSolution) {
+        self.updates += 1;
+        let phase = match report_type {
+            ReportType::Expl => "Поиск",
+            ReportType::Cmpr => "Сжатие",
+            _ => "Финал",
+        };
+        let dens = solution.density() * 100.0;
+        let w_cm = solution.strip_width() / 10.0;
+        let sec = self.t_start.elapsed().as_secs_f32();
+        *self.status.lock().unwrap() = format!(
+            "Sparrow ({} яд.{}): {} | {:.2} см | Плотн: {:.1}% ({:.1} с)",
+            self.workers, self.mode_tag, phase, w_cm, dens, sec
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -137,7 +158,7 @@ impl NestingController {
                 ));
                 valid_indices.push(idx);
             }
-                       if valid_indices.is_empty() {
+            if valid_indices.is_empty() {
                 *ctrl.status.lock().unwrap() = "Ошибка: нет замкнутых контуров для раскладки".to_string();
                 if cat_applied { let _ = configure_l3_cat(false, &topo, 18); }
                 apply_process_affinity(&topo, false);
@@ -150,7 +171,7 @@ impl NestingController {
                 strip_h, spacing, items_json
             );
 
-            *ctrl.status.lock().unwrap() = format!("Sparrow ({} физ. яд.{}): расчёт {} с...", topo.workers, mode_tag, settings.time_sec);
+            *ctrl.status.lock().unwrap() = format!("Sparrow ({} физ. яд.{}): инициализация...", topo.workers, mode_tag);
 
             let ext_instance: ExtSPInstance = match serde_json::from_str(&in_memory_json) {
                 Ok(inst) => inst,
@@ -171,13 +192,22 @@ impl NestingController {
             config.expl_cfg.max_conseq_failed_attempts = Some(DEFAULT_MAX_CONSEQ_FAILS_EXPL);
             config.cmpr_cfg.shrink_decay = ShrinkDecayStrategy::FailureBased(DEFAULT_FAIL_DECAY_RATIO_CMPR);
 
-            let importer = Importer::new(config.cde_config, config.poly_simpl_tolerance, config.narrow_concavity_cutoff_ratio);
+            let mut importer = Importer::new(config.cde_config, config.poly_simpl_tolerance, config.narrow_concavity_cutoff_ratio);
+            if spacing > 0.0 {
+                importer.set_min_item_separation(spacing as f32);
+            }
 
             let t_start = Instant::now();
             match jagua_rs::probs::spp::io::import_instance(&importer, &ext_instance) {
                 Ok(instance) => {
                     let rng = Xoshiro256PlusPlus::seed_from_u64(rand::random());
-                    let mut listener = SilentListener;
+                    let mut listener = LiveGuiListener {
+                        status: ctrl.status.clone(),
+                        mode_tag: mode_tag.clone(),
+                        workers: topo.workers,
+                        t_start,
+                        updates: 0,
+                    };
                     let mut terminator = GuiTerminator { stop_flag: ctrl.stop_flag.clone(), timeout: None };
 
                     match optimize(
@@ -198,14 +228,13 @@ impl NestingController {
                                 let v_idx = pi.item_id as usize;
                                 if let Some(&orig_idx) = valid_indices.get(v_idx) {
                                     let ExtTransformation { translation, rotation, .. } = pi.transformation;
+                                    // rotation из jagua-rs::export уже в радианах!
                                     let mut placed = transform_item_by_sparrow(
                                         &items[orig_idx],
                                         translation.0 as f64,
                                         translation.1 as f64,
-                                        (rotation as f64).to_radians(),
+                                        rotation as f64,
                                     );
-
-
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
                                     new_items.push(placed);
                                     used[orig_idx] = true;
@@ -221,8 +250,8 @@ impl NestingController {
                             let dens = (solution.density() * 100.0) as f64;
                             let elapsed = t_start.elapsed().as_secs_f64();
                             *ctrl.status.lock().unwrap() = format!(
-                                "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% ({:.1} с)",
-                                mode_tag, ext_sol.layout.placed_items.len(), b.max_x / 10.0, dens, elapsed
+                                "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% | Шагов: {} ({:.1} с)",
+                                mode_tag, ext_sol.layout.placed_items.len(), b.max_x / 10.0, dens, listener.updates, elapsed
                             );
                             *ctrl.result_items.lock().unwrap() = Some(new_items);
                         }
