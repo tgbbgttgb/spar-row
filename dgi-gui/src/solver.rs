@@ -302,3 +302,207 @@ impl NestingController {
         });
     }
 }
+fn poly_bbox_area(poly: &[Pt]) -> f64 {
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in poly {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    if min_x.is_finite() {
+        (max_x - min_x).max(0.0) * (max_y - min_y).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn ensure_ccw(pts: &mut [Pt]) {
+    if pts.len() < 3 {
+        return;
+    }
+    let mut area2 = 0.0;
+    for i in 0..pts.len() {
+        let j = (i + 1) % pts.len();
+        area2 += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+    }
+    if area2 < 0.0 {
+        pts.reverse();
+    }
+}
+
+fn extract_placed_svg_polys(svg_text: &str) -> Vec<(usize, Vec<Pt>)> {
+    let mut res = Vec::new();
+    let Ok(doc) = Document::parse(svg_text) else {
+        return res;
+    };
+
+    let mut defs_polys: std::collections::HashMap<String, Vec<Pt>> = std::collections::HashMap::new();
+    for node in doc.descendants() {
+        if node.tag_name().name() == "path" {
+            if let (Some(id), Some(d)) = (node.attribute("id"), node.attribute("d")) {
+                let pts = parse_simple_path_d(d);
+                if pts.len() >= 3 {
+                    defs_polys.insert(id.to_string(), pts);
+                }
+            }
+        }
+    }
+
+    for node in doc.descendants() {
+        if node.tag_name().name() == "use" {
+            let href_val = node.attributes().find(|a| a.name().ends_with("href")).map(|a| a.value());
+            let Some(val) = href_val else { continue };
+            let key = val.trim_start_matches('#');
+            let digits: String = key.chars().filter(|c| c.is_ascii_digit()).collect();
+            let Ok(item_id) = digits.parse::<usize>() else { continue };
+
+            if let Some(base_pts) = defs_polys.get(key) {
+                let mut mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+                let mut ancestors = Vec::new();
+                let mut cur = node.parent();
+                while let Some(p) = cur {
+                    if let Some(tr) = p.attribute("transform") {
+                        ancestors.push(parse_svg_tr(tr));
+                    }
+                    cur = p.parent();
+                }
+                for m in ancestors.into_iter().rev() {
+                    mat = mul_m(mat, m);
+                }
+                if let Some(tr) = node.attribute("transform") {
+                    mat = mul_m(mat, parse_svg_tr(tr));
+                }
+                let transformed: Vec<Pt> = base_pts
+                    .iter()
+                    .map(|p| Pt {
+                        x: p.x * mat[0] + p.y * mat[2] + mat[4],
+                        y: p.x * mat[1] + p.y * mat[3] + mat[5],
+                    })
+                    .collect();
+                res.push((item_id, transformed));
+            }
+        }
+    }
+    res
+}
+
+fn parse_simple_path_d(d: &str) -> Vec<Pt> {
+    let mut pts = Vec::new();
+    let nums: Vec<f64> = d
+        .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-' && c != '+' && c != 'e' && c != 'E')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    let mut i = 0;
+    while i + 1 < nums.len() {
+        pts.push(Pt { x: nums[i], y: nums[i + 1] });
+        i += 2;
+    }
+    pts
+}
+
+fn solve_rigid_transform(src: &[Pt], dst: &[Pt]) -> [f64; 6] {
+    let n = src.len().min(dst.len());
+    if n < 2 {
+        return [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    }
+    let (mut sx, mut sy, mut dx, mut dy) = (0.0, 0.0, 0.0, 0.0);
+    for i in 0..n {
+        sx += src[i].x;
+        sy += src[i].y;
+        dx += dst[i].x;
+        dy += dst[i].y;
+    }
+    sx /= n as f64;
+    sy /= n as f64;
+    dx /= n as f64;
+    dy /= n as f64;
+
+    let (mut num_c, mut num_s) = (0.0, 0.0);
+    for i in 0..n {
+        let (ax, ay) = (src[i].x - sx, src[i].y - sy);
+        let (bx, by) = (dst[i].x - dx, dst[i].y - dy);
+        num_c += ax * bx + ay * by;
+        num_s += ax * by - ay * bx;
+    }
+    let norm = (num_c * num_c + num_s * num_s).sqrt();
+    let (c, s) = if norm > 1e-9 { (num_c / norm, num_s / norm) } else { (1.0, 0.0) };
+    let tx = dx - (c * sx - s * sy);
+    let ty = dy - (s * sx + c * sy);
+    [c, s, -s, c, tx, ty]
+}
+
+fn apply_affine_to_item(src: &CutItem, m: [f64; 6]) -> CutItem {
+    let mut copy = src.clone();
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+
+    for poly in &mut copy.paths {
+        for pt in poly {
+            let nx = pt.x * m[0] + pt.y * m[2] + m[4];
+            let ny = pt.x * m[1] + pt.y * m[3] + m[5];
+            pt.x = nx;
+            pt.y = ny;
+            min_x = min_x.min(nx);
+            min_y = min_y.min(ny);
+            max_x = max_x.max(nx);
+            max_y = max_y.max(ny);
+        }
+    }
+
+    if min_x.is_finite() {
+        for poly in &mut copy.paths {
+            for pt in poly {
+                pt.x -= min_x;
+                pt.y -= min_y;
+            }
+        }
+        copy.x = min_x;
+        copy.y = min_y;
+        copy.w = (max_x - min_x).max(0.0);
+        copy.h = (max_y - min_y).max(0.0);
+    }
+    copy
+}
+
+fn parse_svg_tr(tr: &str) -> [f64; 6] {
+    let mut mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut pos = 0;
+    while let Some(open) = tr[pos..].find('(') {
+        let fn_key = tr[pos..pos + open].trim().split_whitespace().last().unwrap_or("").to_ascii_lowercase();
+        let rest = &tr[pos + open + 1..];
+        let Some(close) = rest.find(')') else { break };
+        let nums: Vec<f64> = rest[..close]
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        match fn_key.as_str() {
+            "matrix" if nums.len() >= 6 => mat = mul_m(mat, [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]),
+            "translate" if !nums.is_empty() => mat = mul_m(mat, [1.0, 0.0, 0.0, 1.0, nums[0], *nums.get(1).unwrap_or(&0.0)]),
+            "scale" if !nums.is_empty() => mat = mul_m(mat, [nums[0], 0.0, 0.0, *nums.get(1).unwrap_or(&nums[0]), 0.0, 0.0]),
+            "rotate" if !nums.is_empty() => {
+                let rad = nums[0] * std::f64::consts::PI / 180.0;
+                let (c, s) = (rad.cos(), rad.sin());
+                let (cx, cy) = (*nums.get(1).unwrap_or(&0.0), *nums.get(2).unwrap_or(&0.0));
+                mat = mul_m(mat, [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy]);
+            }
+            _ => {}
+        }
+        pos += open + 1 + close + 1;
+    }
+    mat
+}
+
+fn mul_m(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
