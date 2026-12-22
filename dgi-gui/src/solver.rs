@@ -49,17 +49,11 @@ struct LiveGuiListener {
 impl SolutionListener for LiveGuiListener {
     fn report(&mut self, report_type: ReportType, solution: &SPSolution) {
         self.updates += 1;
-        let phase = match report_type {
-            ReportType::Expl => "Поиск",
-            ReportType::Cmpr => "Сжатие",
-            _ => "Финал",
-        };
         let dens = solution.density() * 100.0;
-        let w_cm = solution.strip_width() / 10.0;
         let sec = self.t_start.elapsed().as_secs_f32();
         *self.status.lock().unwrap() = format!(
-            "Sparrow ({} яд.{}): {} | {:.2} см | Плотн: {:.1}% ({:.1} с)",
-            self.workers, self.mode_tag, phase, w_cm, dens, sec
+            "Sparrow ({} яд.{}): {:?} | Плотн: {:.1}% | Шаг: {} ({:.1} с)",
+            self.workers, self.mode_tag, report_type, dens, self.updates, sec
         );
     }
 }
