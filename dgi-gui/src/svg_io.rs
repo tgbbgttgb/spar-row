@@ -567,9 +567,10 @@ fn mul_mat2d(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
         a[0] * b[4] + a[2] * b[5] + a[4],
         a[1] * b[4] + a[3] * b[5] + a[5],
     ]
-    fn sanitize_svg_xml(raw: &str) -> String {
+}
+
+fn sanitize_svg_xml(raw: &str) -> String {
     let mut s = raw.trim_start_matches('\u{feff}').to_string();
-    // Вырезаем <!DOCTYPE ...> и <!ENTITY ...> если есть, чтобы парсер не ругался на DTD
     while let Some(start) = s.find("<!DOCTYPE") {
         if let Some(end_rel) = s[start..].find('>') {
             s.replace_range(start..=start + end_rel, "");
@@ -577,7 +578,6 @@ fn mul_mat2d(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
             break;
         }
     }
-    // Заменяем одиночные & (не являющиеся XML-сущностями) на &amp;
     let mut out = String::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -604,6 +604,4 @@ fn mul_mat2d(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
         i += 1;
     }
     out
- }
-
 }
