@@ -1,24 +1,56 @@
 use crate::intel_cat::{apply_process_affinity, configure_l3_cat, detect_cpu_topology};
-use crate::model::{get_total_bounds, simplify_closed_polygon, transform_item_by_sparrow, AppSettings, CutItem, Pt};
-use jagua_rs::io::ext_repr::ExtTransformation;
+use crate::model::{get_total_bounds, simplify_closed_polygon, AppSettings, CutItem, Pt};
 use jagua_rs::io::import::Importer;
+use jagua_rs::io::svg::s_layout_to_svg;
 use jagua_rs::probs::spp::entities::SPSolution;
 use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
+use log::{LevelFilter, Metadata, Record};
 use rand::rngs::Xoshiro256PlusPlus;
 use rand::SeedableRng;
+use roxmltree::Document;
 use sparrow::config::{ShrinkDecayStrategy, DEFAULT_SPARROW_CONFIG};
 use sparrow::consts::{
-    DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO, DEFAULT_FAIL_DECAY_RATIO_CMPR,
-    DEFAULT_MAX_CONSEQ_FAILS_EXPL,
+    DRAW_OPTIONS, DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO,
+    DEFAULT_FAIL_DECAY_RATIO_CMPR, DEFAULT_MAX_CONSEQ_FAILS_EXPL,
 };
 use sparrow::optimizer::optimize;
 use sparrow::util::listener::{ReportType, SolutionListener};
 use sparrow::util::terminator::Terminator;
-use sparrow::EPOCH;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+static LAST_EVAL_RATE: OnceLock<Mutex<String>> = OnceLock::new();
+
+struct SparrowLogCapture;
+
+impl log::Log for SparrowLogCapture {
+    fn enabled(&self, _metadata: &Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &Record) {
+        let msg = record.args().to_string();
+        if let Some(idx) = msg.find("evals/s") {
+            let prefix = msg[..idx].trim_end();
+            let token = prefix.split_whitespace().last().unwrap_or("");
+            if !token.is_empty() {
+                if let Some(lock) = LAST_EVAL_RATE.get() {
+                    *lock.lock().unwrap() = format!("{} evals/s", token);
+                }
+            }
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn init_sparrow_logger() {
+    LAST_EVAL_RATE.get_or_init(|| {
+        let _ = log::set_boxed_logger(Box::new(SparrowLogCapture));
+        log::set_max_level(LevelFilter::Info);
+        Mutex::new(String::new())
+    });
+}
 
 struct GuiTerminator {
     stop_flag: Arc<AtomicBool>,
@@ -38,14 +70,9 @@ impl Terminator for GuiTerminator {
     }
 }
 
-struct LiveGuiListener {
-    updates: usize,
-}
-
-impl SolutionListener for LiveGuiListener {
-    fn report(&mut self, _report_type: ReportType, _solution: &SPSolution) {
-        self.updates += 1;
-    }
+struct SilentListener;
+impl SolutionListener for SilentListener {
+    fn report(&mut self, _report_type: ReportType, _solution: &SPSolution) {}
 }
 
 #[derive(Clone)]
@@ -58,6 +85,7 @@ pub struct NestingController {
 
 impl NestingController {
     pub fn new() -> Self {
+        init_sparrow_logger();
         Self {
             is_running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -73,6 +101,9 @@ impl NestingController {
         self.is_running.store(true, Ordering::Relaxed);
         self.stop_flag.store(false, Ordering::Relaxed);
         *self.result_items.lock().unwrap() = None;
+        if let Some(lock) = LAST_EVAL_RATE.get() {
+            lock.lock().unwrap().clear();
+        }
 
         let ctrl = self.clone();
         thread::spawn(move || {
@@ -107,11 +138,19 @@ impl NestingController {
 
             let mut items_json = String::new();
             let mut valid_indices = Vec::new();
+            let mut sent_polys: Vec<Vec<Pt>> = Vec::new();
 
             for (idx, obj) in items.iter().enumerate() {
-                let Some(outer) = obj.paths.iter().filter(|p| p.len() >= 3).max_by(|a, b| a.len().cmp(&b.len())) else {
+                // Выбираем внешний контур по максимальной площади габарита, а не по количеству точек!
+                let Some(outer) = obj
+                    .paths
+                    .iter()
+                    .filter(|p| p.len() >= 3)
+                    .max_by(|a, b| poly_bbox_area(a).total_cmp(&poly_bbox_area(b)))
+                else {
                     continue;
                 };
+
                 let mut pts = outer.clone();
                 if pts.len() > 3 && (pts[0].x - pts.last().unwrap().x).abs() < 1e-4 && (pts[0].y - pts.last().unwrap().y).abs() < 1e-4 {
                     pts.pop();
@@ -122,7 +161,6 @@ impl NestingController {
                 if simpl_tol > 0.0 && pts.len() > 8 {
                     pts = simplify_closed_polygon(&pts, simpl_tol);
                 }
-                // Гарантируем обход против часовой стрелки (CCW), как требует jagua-rs
                 ensure_ccw(&mut pts);
 
                 let mut pts_str = String::new();
@@ -143,6 +181,7 @@ impl NestingController {
                     rot_json
                 ));
                 valid_indices.push(idx);
+                sent_polys.push(pts);
             }
             if valid_indices.is_empty() {
                 *ctrl.status.lock().unwrap() = "Ошибка: нет замкнутых контуров для раскладки".to_string();
@@ -189,7 +228,7 @@ impl NestingController {
             match jagua_rs::probs::spp::io::import_instance(&importer, &ext_instance) {
                 Ok(instance) => {
                     let rng = Xoshiro256PlusPlus::seed_from_u64(rand::random());
-                    let mut listener = LiveGuiListener { updates: 0 };
+                    let mut listener = SilentListener;
                     let mut terminator = GuiTerminator { stop_flag: ctrl.stop_flag.clone(), timeout: None };
 
                     match optimize(
@@ -202,20 +241,18 @@ impl NestingController {
                         None,
                     ) {
                         Ok(solution) => {
-                            let ext_sol = jagua_rs::probs::spp::io::export(&solution, *EPOCH);
+                            let snap = solution.layout_snapshot();
+                            let svg_str = s_layout_to_svg(snap, 0, DRAW_OPTIONS, "dgi").to_string();
+                            let placed_polys = extract_placed_svg_polys(&svg_str);
+
                             let mut new_items = Vec::new();
                             let mut used = vec![false; items.len()];
 
-                            for pi in &ext_sol.layout.placed_items {
-                                let v_idx = pi.item_id as usize;
+                            for (v_idx, dst_poly) in placed_polys {
                                 if let Some(&orig_idx) = valid_indices.get(v_idx) {
-                                    let ExtTransformation { translation, rotation, .. } = pi.transformation;
-                                    let mut placed = transform_item_by_sparrow(
-                                        &items[orig_idx],
-                                        translation.0 as f64,
-                                        translation.1 as f64,
-                                        (rotation as f64).to_radians(),
-                                    );
+                                    let src_poly = &sent_polys[v_idx];
+                                    let mat = solve_rigid_transform(src_poly, &dst_poly);
+                                    let mut placed = apply_affine_to_item(&items[orig_idx], mat);
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
                                     new_items.push(placed);
                                     used[orig_idx] = true;
@@ -231,10 +268,19 @@ impl NestingController {
                             let b = get_total_bounds(&new_items);
                             let dens = (solution.density() * 100.0) as f64;
                             let elapsed = t_start.elapsed().as_secs_f64();
-                            let rate = if elapsed > 0.0 { listener.updates as f64 / elapsed } else { 0.0 };
+                            let rate_str = LAST_EVAL_RATE
+                                .get()
+                                .map(|m| m.lock().unwrap().clone())
+                                .unwrap_or_default();
+                            let rate_part = if rate_str.is_empty() {
+                                format!("{:.1} с", elapsed)
+                            } else {
+                                format!("{} | {:.1} с", rate_str, elapsed)
+                            };
+
                             *ctrl.status.lock().unwrap() = format!(
-                                "Sparrow{}: {}/{} дет. | {:.2} см | Плотн: {:.1}% | {:.0} шагов/с ({:.1} с)",
-                                mode_tag, placed_count, valid_indices.len(), b.max_x / 10.0, dens, rate, elapsed
+                                "Sparrow{}: {}/{} дет. | {:.2} см | Плотн: {:.1}% | {}",
+                                mode_tag, placed_count, valid_indices.len(), b.max_x / 10.0, dens, rate_part
                             );
                             *ctrl.result_items.lock().unwrap() = Some(new_items);
                         }
@@ -254,19 +300,5 @@ impl NestingController {
             apply_process_affinity(&topo, false);
             ctrl.is_running.store(false, Ordering::Relaxed);
         });
-    }
-}
-
-fn ensure_ccw(pts: &mut [Pt]) {
-    if pts.len() < 3 {
-        return;
-    }
-    let mut area2 = 0.0;
-    for i in 0..pts.len() {
-        let j = (i + 1) % pts.len();
-        area2 += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
-    }
-    if area2 < 0.0 {
-        pts.reverse();
     }
 }
