@@ -1,21 +1,20 @@
 use crate::intel_cat::{apply_process_affinity, configure_l3_cat, detect_cpu_topology};
-use crate::model::{get_total_bounds, simplify_closed_polygon, AppSettings, CutItem};
+use crate::model::{get_total_bounds, simplify_closed_polygon, transform_item_by_sparrow, AppSettings, CutItem, Pt};
+use jagua_rs::io::ext_repr::ExtTransformation;
 use jagua_rs::io::import::Importer;
-use jagua_rs::io::svg::s_layout_to_svg;
 use jagua_rs::probs::spp::entities::SPSolution;
 use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
 use rand::rngs::Xoshiro256PlusPlus;
 use rand::SeedableRng;
-use roxmltree::Document;
 use sparrow::config::{ShrinkDecayStrategy, DEFAULT_SPARROW_CONFIG};
 use sparrow::consts::{
-    DRAW_OPTIONS, DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO,
-    DEFAULT_FAIL_DECAY_RATIO_CMPR, DEFAULT_MAX_CONSEQ_FAILS_EXPL,
+    DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO, DEFAULT_FAIL_DECAY_RATIO_CMPR,
+    DEFAULT_MAX_CONSEQ_FAILS_EXPL,
 };
 use sparrow::optimizer::optimize;
 use sparrow::util::listener::{ReportType, SolutionListener};
 use sparrow::util::terminator::Terminator;
-use std::f64::consts::PI;
+use sparrow::EPOCH;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -123,6 +122,8 @@ impl NestingController {
                 if simpl_tol > 0.0 && pts.len() > 8 {
                     pts = simplify_closed_polygon(&pts, simpl_tol);
                 }
+                // Гарантируем обход против часовой стрелки (CCW), как требует jagua-rs
+                ensure_ccw(&mut pts);
 
                 let mut pts_str = String::new();
                 for (i, p) in pts.iter().enumerate() {
@@ -143,7 +144,6 @@ impl NestingController {
                 ));
                 valid_indices.push(idx);
             }
-
             if valid_indices.is_empty() {
                 *ctrl.status.lock().unwrap() = "Ошибка: нет замкнутых контуров для раскладки".to_string();
                 if cat_applied { let _ = configure_l3_cat(false, &topo, 18); }
@@ -151,6 +151,7 @@ impl NestingController {
                 ctrl.is_running.store(false, Ordering::Relaxed);
                 return;
             }
+
             let in_memory_json = format!(
                 "{{\n  \"name\": \"dgi_task\",\n  \"strip_height\": {:.4},\n  \"min_item_separation\": {:.4},\n  \"items\": [\n{}\n  ]\n}}",
                 strip_h, spacing, items_json
@@ -201,17 +202,20 @@ impl NestingController {
                         None,
                     ) {
                         Ok(solution) => {
-                            let snap = solution.layout_snapshot();
-                            let svg_doc = s_layout_to_svg(snap, 0, DRAW_OPTIONS, "dgi");
-                            let svg_str = svg_doc.to_string();
-                            let placements = extract_svg_placements(&svg_str);
-
+                            let ext_sol = jagua_rs::probs::spp::io::export(&solution, *EPOCH);
                             let mut new_items = Vec::new();
                             let mut used = vec![false; items.len()];
 
-                            for (v_idx, mat) in placements {
+                            for pi in &ext_sol.layout.placed_items {
+                                let v_idx = pi.item_id as usize;
                                 if let Some(&orig_idx) = valid_indices.get(v_idx) {
-                                    let mut placed = apply_matrix_to_item(&items[orig_idx], mat);
+                                    let ExtTransformation { translation, rotation, .. } = pi.transformation;
+                                    let mut placed = transform_item_by_sparrow(
+                                        &items[orig_idx],
+                                        translation.0 as f64,
+                                        translation.1 as f64,
+                                        (rotation as f64).to_radians(),
+                                    );
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
                                     new_items.push(placed);
                                     used[orig_idx] = true;
@@ -253,113 +257,16 @@ impl NestingController {
     }
 }
 
-fn extract_svg_placements(svg_text: &str) -> Vec<(usize, [f64; 6])> {
-    let mut res = Vec::new();
-    let Ok(doc) = Document::parse(svg_text) else {
-        return res;
-    };
-
-    for node in doc.descendants() {
-        let tag = node.tag_name().name();
-        if tag == "use" {
-            let href_val = node
-                .attributes()
-                .find(|a| a.name().ends_with("href"))
-                .map(|a| a.value());
-            let Some(val) = href_val else { continue };
-            let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
-            let Ok(item_id) = digits.parse::<usize>() else { continue };
-
-            let mut mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-            if let Some(parent) = node.parent() {
-                if let Some(ptr) = parent.attribute("transform") {
-                    mat = mul_mat(mat, parse_transform_str(ptr));
-                }
-            }
-            if let Some(tr) = node.attribute("transform") {
-                mat = mul_mat(mat, parse_transform_str(tr));
-            }
-            res.push((item_id, mat));
-        }
+fn ensure_ccw(pts: &mut [Pt]) {
+    if pts.len() < 3 {
+        return;
     }
-    res
-}
-
-fn apply_matrix_to_item(src: &CutItem, m: [f64; 6]) -> CutItem {
-    let mut copy = src.clone();
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-
-    for poly in &mut copy.paths {
-        for pt in poly {
-            let nx = pt.x * m[0] + pt.y * m[2] + m[4];
-            let ny = pt.x * m[1] + pt.y * m[3] + m[5];
-            pt.x = nx;
-            pt.y = ny;
-            min_x = min_x.min(nx);
-            min_y = min_y.min(ny);
-            max_x = max_x.max(nx);
-            max_y = max_y.max(ny);
-        }
+    let mut area2 = 0.0;
+    for i in 0..pts.len() {
+        let j = (i + 1) % pts.len();
+        area2 += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
     }
-
-    if min_x.is_finite() {
-        for poly in &mut copy.paths {
-            for pt in poly {
-                pt.x -= min_x;
-                pt.y -= min_y;
-            }
-        }
-        copy.x = min_x;
-        copy.y = min_y;
-        copy.w = (max_x - min_x).max(0.0);
-        copy.h = (max_y - min_y).max(0.0);
+    if area2 < 0.0 {
+        pts.reverse();
     }
-    copy
-}
-
-fn parse_transform_str(tr: &str) -> [f64; 6] {
-    let mut mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let mut pos = 0;
-    while let Some(open) = tr[pos..].find('(') {
-        let fn_key = tr[pos..pos + open].trim().split_whitespace().last().unwrap_or("").to_ascii_lowercase();
-        let rest = &tr[pos + open + 1..];
-        let Some(close) = rest.find(')') else { break };
-        let nums: Vec<f64> = rest[..close]
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<f64>().ok())
-            .collect();
-        match fn_key.as_str() {
-            "matrix" if nums.len() >= 6 => {
-                mat = mul_mat(mat, [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]);
-            }
-            "translate" if !nums.is_empty() => {
-                mat = mul_mat(mat, [1.0, 0.0, 0.0, 1.0, nums[0], *nums.get(1).unwrap_or(&0.0)]);
-            }
-            "scale" if !nums.is_empty() => {
-                mat = mul_mat(mat, [nums[0], 0.0, 0.0, *nums.get(1).unwrap_or(&nums[0]), 0.0, 0.0]);
-            }
-            "rotate" if !nums.is_empty() => {
-                let rad = nums[0] * PI / 180.0;
-                let (c, s) = (rad.cos(), rad.sin());
-                let (cx, cy) = (*nums.get(1).unwrap_or(&0.0), *nums.get(2).unwrap_or(&0.0));
-                mat = mul_mat(mat, [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy]);
-            }
-            _ => {}
-        }
-        pos += open + 1 + close + 1;
-    }
-    mat
-}
-
-fn mul_mat(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
-    [
-        a[0] * b[0] + a[2] * b[1],
-        a[1] * b[0] + a[3] * b[1],
-        a[0] * b[2] + a[2] * b[3],
-        a[1] * b[2] + a[3] * b[3],
-        a[0] * b[4] + a[2] * b[5] + a[4],
-        a[1] * b[4] + a[3] * b[5] + a[5],
-    ]
 }
