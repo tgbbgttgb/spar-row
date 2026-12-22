@@ -282,7 +282,6 @@ pub fn transform_item_by_sparrow(src: &CutItem, dx: f64, dy: f64, rot_rad: f64) 
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
 
-    // Поворачиваем и сдвигаем в точные мировые координаты, вычисленные Sparrow
     for poly in &mut copy.paths {
         for pt in poly {
             let nx = pt.x * c - pt.y * s + dx;
@@ -295,9 +294,6 @@ pub fn transform_item_by_sparrow(src: &CutItem, dx: f64, dy: f64, rot_rad: f64) 
             max_y = max_y.max(ny);
         }
     }
-
-    // Приводим локальные координаты детали к её реальному левому-нижнему углу (min_x, min_y),
-    // сохраняя абсолютную позицию (copy.x + pt.x == nx) на 100% идентичной сетке Sparrow!
     if min_x.is_finite() {
         for poly in &mut copy.paths {
             for pt in poly {
@@ -312,6 +308,7 @@ pub fn transform_item_by_sparrow(src: &CutItem, dx: f64, dy: f64, rot_rad: f64) 
     }
     copy
 }
+
 
 pub fn get_total_bounds(items: &[CutItem]) -> TotalBounds {
     if items.is_empty() {
