@@ -1,21 +1,21 @@
 use crate::intel_cat::{apply_process_affinity, configure_l3_cat, detect_cpu_topology};
 use crate::model::{get_total_bounds, simplify_closed_polygon, AppSettings, CutItem};
-use jagua_rs::entities::Instance;
-use jagua_rs::geometry::primitives::Point;
-use jagua_rs::geometry::Transformation;
 use jagua_rs::io::import::Importer;
+use jagua_rs::io::svg::s_layout_to_svg;
 use jagua_rs::probs::spp::entities::SPSolution;
 use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
 use rand::rngs::Xoshiro256PlusPlus;
 use rand::SeedableRng;
+use roxmltree::Document;
 use sparrow::config::{ShrinkDecayStrategy, DEFAULT_SPARROW_CONFIG};
 use sparrow::consts::{
-    DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO, DEFAULT_FAIL_DECAY_RATIO_CMPR,
-    DEFAULT_MAX_CONSEQ_FAILS_EXPL,
+    DRAW_OPTIONS, DEFAULT_COMPRESS_TIME_RATIO, DEFAULT_EXPLORE_TIME_RATIO,
+    DEFAULT_FAIL_DECAY_RATIO_CMPR, DEFAULT_MAX_CONSEQ_FAILS_EXPL,
 };
 use sparrow::optimizer::optimize;
 use sparrow::util::listener::{ReportType, SolutionListener};
 use sparrow::util::terminator::Terminator;
+use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -192,7 +192,7 @@ impl NestingController {
                     let mut terminator = GuiTerminator { stop_flag: ctrl.stop_flag.clone(), timeout: None };
 
                     match optimize(
-                        instance.clone(),
+                        instance,
                         rng,
                         &mut listener,
                         &mut terminator,
@@ -202,17 +202,16 @@ impl NestingController {
                     ) {
                         Ok(solution) => {
                             let snap = solution.layout_snapshot();
+                            let svg_doc = s_layout_to_svg(snap, 0, DRAW_OPTIONS, "dgi");
+                            let svg_str = svg_doc.to_string();
+                            let placements = extract_svg_placements(&svg_str);
+
                             let mut new_items = Vec::new();
                             let mut used = vec![false; items.len()];
 
-                            for (_pk, pi) in snap.placed_items.iter() {
-                                let v_idx = pi.item_id;
+                            for (v_idx, mat) in placements {
                                 if let Some(&orig_idx) = valid_indices.get(v_idx) {
-                                    let item_def = instance.item(v_idx);
-                                    let pre_t = item_def.pre_transform.compose();
-                                    let place_t = pi.d_transf.compose();
-
-                                    let mut placed = transform_item_via_jagua(&items[orig_idx], &pre_t, &place_t);
+                                    let mut placed = apply_matrix_to_item(&items[orig_idx], mat);
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
                                     new_items.push(placed);
                                     used[orig_idx] = true;
@@ -230,7 +229,7 @@ impl NestingController {
                             let rate = if elapsed > 0.0 { listener.updates as f64 / elapsed } else { 0.0 };
                             *ctrl.status.lock().unwrap() = format!(
                                 "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% | {:.0} шагов/с ({:.1} с)",
-                                mode_tag, snap.placed_items.len(), b.max_x / 10.0, dens, rate, elapsed
+                                mode_tag, new_items.len() - used.iter().filter(|&&u| !u).count(), b.max_x / 10.0, dens, rate, elapsed
                             );
                             *ctrl.result_items.lock().unwrap() = Some(new_items);
                         }
@@ -253,21 +252,34 @@ impl NestingController {
     }
 }
 
-fn transform_item_via_jagua(
-    src: &CutItem,
-    pre_t: &Transformation,
-    place_t: &Transformation,
-) -> CutItem {
+fn extract_svg_placements(svg_text: &str) -> Vec<(usize, [f64; 6])> {
+    let mut res = Vec::new();
+    let Ok(doc) = Document::parse(svg_text) else {
+        return res;
+    };
+    for node in doc.descendants() {
+        if node.tag_name().name() != "use" {
+            continue;
+        }
+        let href = node.attribute("href").or_else(|| node.attribute(("http://w3.org", "href")));
+        let Some(href_val) = href else { continue };
+        let id_str = href_val.trim_start_matches('#').trim_start_matches("item_");
+        let Ok(item_id) = id_str.parse::<usize>() else { continue };
+        let mat = node.attribute("transform").map(parse_transform_str).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        res.push((item_id, mat));
+    }
+    res
+}
+
+fn apply_matrix_to_item(src: &CutItem, m: [f64; 6]) -> CutItem {
     let mut copy = src.clone();
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
 
     for poly in &mut copy.paths {
         for pt in poly {
-            let p1 = pre_t.transform_point(Point(pt.x as f32, pt.y as f32));
-            let p2 = place_t.transform_point(p1);
-            let nx = p2.0 as f64;
-            let ny = p2.1 as f64;
+            let nx = pt.x * m[0] + pt.y * m[2] + m[4];
+            let ny = pt.x * m[1] + pt.y * m[3] + m[5];
             pt.x = nx;
             pt.y = ny;
             min_x = min_x.min(nx);
@@ -290,4 +302,50 @@ fn transform_item_via_jagua(
         copy.h = (max_y - min_y).max(0.0);
     }
     copy
+}
+
+fn parse_transform_str(tr: &str) -> [f64; 6] {
+    let mut mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut pos = 0;
+    while let Some(open) = tr[pos..].find('(') {
+        let fn_key = tr[pos..pos + open].trim().split_whitespace().last().unwrap_or("").to_ascii_lowercase();
+        let rest = &tr[pos + open + 1..];
+        let Some(close) = rest.find(')') else { break };
+        let nums: Vec<f64> = rest[..close]
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        match fn_key.as_str() {
+            "matrix" if nums.len() >= 6 => {
+                mat = mul_mat(mat, [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]);
+            }
+            "translate" if !nums.is_empty() => {
+                mat = mul_mat(mat, [1.0, 0.0, 0.0, 1.0, nums[0], *nums.get(1).unwrap_or(&0.0)]);
+            }
+            "scale" if !nums.is_empty() => {
+                mat = mul_mat(mat, [nums[0], 0.0, 0.0, *nums.get(1).unwrap_or(&nums[0]), 0.0, 0.0]);
+            }
+            "rotate" if !nums.is_empty() => {
+                let rad = nums[0] * PI / 180.0;
+                let (c, s) = (rad.cos(), rad.sin());
+                let (cx, cy) = (*nums.get(1).unwrap_or(&0.0), *nums.get(2).unwrap_or(&0.0));
+                mat = mul_mat(mat, [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy]);
+            }
+            _ => {}
+        }
+        pos += open + 1 + close + 1;
+    }
+    mat
+}
+
+fn mul_mat(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
 }
