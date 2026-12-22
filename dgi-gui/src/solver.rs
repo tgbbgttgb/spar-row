@@ -186,10 +186,13 @@ impl NestingController {
             config.expl_cfg.max_conseq_failed_attempts = Some(DEFAULT_MAX_CONSEQ_FAILS_EXPL);
             config.cmpr_cfg.shrink_decay = ShrinkDecayStrategy::FailureBased(DEFAULT_FAIL_DECAY_RATIO_CMPR);
 
-                       let mut importer = Importer::new(config.cde_config, config.poly_simpl_tolerance, config.narrow_concavity_cutoff_ratio);
+            let mut importer = Importer::new(config.cde_config, config.poly_simpl_tolerance, config.narrow_concavity_cutoff_ratio);
             if spacing > 0.0 {
-                importer = importer.with_min_item_separation(spacing as f32);
+                if let Ok(imp) = importer.with_min_item_separation(spacing as f32) {
+                    importer = imp;
+                }
             }
+
 
 
             let t_start = Instant::now();
