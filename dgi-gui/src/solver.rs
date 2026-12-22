@@ -1,6 +1,8 @@
 use crate::intel_cat::{apply_process_affinity, configure_l3_cat, detect_cpu_topology};
-use crate::model::{get_total_bounds, simplify_closed_polygon, transform_item_by_sparrow, AppSettings, CutItem};
-use jagua_rs::io::ext_repr::ExtTransformation;
+use crate::model::{get_total_bounds, simplify_closed_polygon, AppSettings, CutItem};
+use jagua_rs::entities::Instance;
+use jagua_rs::geometry::primitives::Point;
+use jagua_rs::geometry::Transformation;
 use jagua_rs::io::import::Importer;
 use jagua_rs::probs::spp::entities::SPSolution;
 use jagua_rs::probs::spp::io::ext_repr::ExtSPInstance;
@@ -14,7 +16,6 @@ use sparrow::consts::{
 use sparrow::optimizer::optimize;
 use sparrow::util::listener::{ReportType, SolutionListener};
 use sparrow::util::terminator::Terminator;
-use sparrow::EPOCH;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -47,7 +48,6 @@ impl SolutionListener for LiveGuiListener {
         self.updates += 1;
     }
 }
-
 
 #[derive(Clone)]
 pub struct NestingController {
@@ -156,7 +156,7 @@ impl NestingController {
                 strip_h, spacing, items_json
             );
 
-            *ctrl.status.lock().unwrap() = format!("Sparrow ({} физ. яд.{}): инициализация...", topo.workers, mode_tag);
+            *ctrl.status.lock().unwrap() = format!("Sparrow ({} физ. яд.{}): расчёт {} с...", topo.workers, mode_tag, settings.time_sec);
 
             let ext_instance: ExtSPInstance = match serde_json::from_str(&in_memory_json) {
                 Ok(inst) => inst,
@@ -184,18 +184,15 @@ impl NestingController {
                 }
             }
 
-
-
             let t_start = Instant::now();
             match jagua_rs::probs::spp::io::import_instance(&importer, &ext_instance) {
                 Ok(instance) => {
                     let rng = Xoshiro256PlusPlus::seed_from_u64(rand::random());
-                                       let mut listener = LiveGuiListener { updates: 0 };
-
+                    let mut listener = LiveGuiListener { updates: 0 };
                     let mut terminator = GuiTerminator { stop_flag: ctrl.stop_flag.clone(), timeout: None };
 
                     match optimize(
-                        instance,
+                        instance.clone(),
                         rng,
                         &mut listener,
                         &mut terminator,
@@ -204,22 +201,18 @@ impl NestingController {
                         None,
                     ) {
                         Ok(solution) => {
-                            let ext_sol = jagua_rs::probs::spp::io::export(&solution, *EPOCH);
+                            let snap = solution.layout_snapshot();
                             let mut new_items = Vec::new();
                             let mut used = vec![false; items.len()];
 
-                            for pi in &ext_sol.layout.placed_items {
-                                let v_idx = pi.item_id as usize;
+                            for (_pk, pi) in snap.placed_items.iter() {
+                                let v_idx = pi.item_id;
                                 if let Some(&orig_idx) = valid_indices.get(v_idx) {
-                                                                        let ExtTransformation { translation, rotation, .. } = pi.transformation;
-                                    // В ExtTransformation угол rotation хранится в градусах — переводим в радианы!
-                                    let mut placed = transform_item_by_sparrow(
-                                        &items[orig_idx],
-                                        translation.0 as f64,
-                                        translation.1 as f64,
-                                        (rotation as f64).to_radians(),
-                                    );
+                                    let item_def = instance.item(v_idx);
+                                    let pre_t = item_def.pre_transform.compose();
+                                    let place_t = pi.d_transf.compose();
 
+                                    let mut placed = transform_item_via_jagua(&items[orig_idx], &pre_t, &place_t);
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
                                     new_items.push(placed);
                                     used[orig_idx] = true;
@@ -231,15 +224,14 @@ impl NestingController {
                                 }
                             }
 
-                                                    let b = get_total_bounds(&new_items);
+                            let b = get_total_bounds(&new_items);
                             let dens = (solution.density() * 100.0) as f64;
                             let elapsed = t_start.elapsed().as_secs_f64();
                             let rate = if elapsed > 0.0 { listener.updates as f64 / elapsed } else { 0.0 };
                             *ctrl.status.lock().unwrap() = format!(
                                 "Sparrow{}: {} дет. | {:.2} см | Плотн: {:.1}% | {:.0} шагов/с ({:.1} с)",
-                                mode_tag, ext_sol.layout.placed_items.len(), b.max_x / 10.0, dens, rate, elapsed
+                                mode_tag, snap.placed_items.len(), b.max_x / 10.0, dens, rate, elapsed
                             );
-
                             *ctrl.result_items.lock().unwrap() = Some(new_items);
                         }
                         Err(e) => {
@@ -259,4 +251,43 @@ impl NestingController {
             ctrl.is_running.store(false, Ordering::Relaxed);
         });
     }
+}
+
+fn transform_item_via_jagua(
+    src: &CutItem,
+    pre_t: &Transformation,
+    place_t: &Transformation,
+) -> CutItem {
+    let mut copy = src.clone();
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+
+    for poly in &mut copy.paths {
+        for pt in poly {
+            let p1 = pre_t.transform_point(Point(pt.x as f32, pt.y as f32));
+            let p2 = place_t.transform_point(p1);
+            let nx = p2.0 as f64;
+            let ny = p2.1 as f64;
+            pt.x = nx;
+            pt.y = ny;
+            min_x = min_x.min(nx);
+            min_y = min_y.min(ny);
+            max_x = max_x.max(nx);
+            max_y = max_y.max(ny);
+        }
+    }
+
+    if min_x.is_finite() {
+        for poly in &mut copy.paths {
+            for pt in poly {
+                pt.x -= min_x;
+                pt.y -= min_y;
+            }
+        }
+        copy.x = min_x;
+        copy.y = min_y;
+        copy.w = (max_x - min_x).max(0.0);
+        copy.h = (max_y - min_y).max(0.0);
+    }
+    copy
 }
