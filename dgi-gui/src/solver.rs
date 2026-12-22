@@ -211,14 +211,15 @@ impl NestingController {
                             for pi in &ext_sol.layout.placed_items {
                                 let v_idx = pi.item_id as usize;
                                 if let Some(&orig_idx) = valid_indices.get(v_idx) {
-                                    let ExtTransformation { translation, rotation, .. } = pi.transformation;
-                                    // rotation из jagua-rs::export уже в радианах!
+                                                                        let ExtTransformation { translation, rotation, .. } = pi.transformation;
+                                    // В ExtTransformation угол rotation хранится в градусах — переводим в радианы!
                                     let mut placed = transform_item_by_sparrow(
                                         &items[orig_idx],
                                         translation.0 as f64,
                                         translation.1 as f64,
-                                        rotation as f64,
+                                        (rotation as f64).to_radians(),
                                     );
+
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
                                     new_items.push(placed);
                                     used[orig_idx] = true;
