@@ -202,8 +202,10 @@ impl NestingController {
                                         &items[orig_idx],
                                         translation.0 as f64,
                                         translation.1 as f64,
-                                        rotation as f64,
+                                        (rotation as f64).to_radians(),
                                     );
+
+
                                     placed.name = format!("Sparrow #{} ({:.1}×{:.1} мм)", new_items.len() + 1, placed.w, placed.h);
                                     new_items.push(placed);
                                     used[orig_idx] = true;
