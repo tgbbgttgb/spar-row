@@ -49,7 +49,13 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
 }
 
 pub fn parse_svg_to_items(svg_text: &str) -> Result<Vec<CutItem>, String> {
-    let doc = Document::parse(svg_text).map_err(|e| format!("Ошибка разбора XML/SVG: {}", e))?;
+    let cleaned = sanitize_svg_xml(svg_text);
+    let opt = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let doc = Document::parse_with_options(&cleaned, opt)
+        .map_err(|e| format!("Ошибка разбора XML/SVG: {}", e))?;
     let root = doc.root_element();
 
     let mut scale_x = 25.4 / 96.0;
@@ -561,4 +567,43 @@ fn mul_mat2d(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
         a[0] * b[4] + a[2] * b[5] + a[4],
         a[1] * b[4] + a[3] * b[5] + a[5],
     ]
+    fn sanitize_svg_xml(raw: &str) -> String {
+    let mut s = raw.trim_start_matches('\u{feff}').to_string();
+    // Вырезаем <!DOCTYPE ...> и <!ENTITY ...> если есть, чтобы парсер не ругался на DTD
+    while let Some(start) = s.find("<!DOCTYPE") {
+        if let Some(end_rel) = s[start..].find('>') {
+            s.replace_range(start..=start + end_rel, "");
+        } else {
+            break;
+        }
+    }
+    // Заменяем одиночные & (не являющиеся XML-сущностями) на &amp;
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            let rest = &s[i..];
+            let is_entity = rest.starts_with("&amp;")
+                || rest.starts_with("&lt;")
+                || rest.starts_with("&gt;")
+                || rest.starts_with("&quot;")
+                || rest.starts_with("&apos;")
+                || rest.starts_with("&#");
+            if is_entity {
+                out.push('&');
+            } else {
+                out.push_str("&amp;");
+            }
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        i += 1;
+    }
+    out
+ }
+
 }
