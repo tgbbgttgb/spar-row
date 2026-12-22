@@ -156,34 +156,35 @@ mod app_win {
             }
         }
 
-                fn load_svg_dialog(&mut self) {
+                        fn load_svg_dialog(&mut self) {
             if let Some(path) = rfd::FileDialog::new().add_filter("SVG файлы", &["svg"]).pick_file() {
                 match std::fs::read(&path) {
                     Ok(bytes) => {
                         let svg_text = String::from_utf8_lossy(&bytes);
                         match parse_svg_to_items(&svg_text) {
-
-                        Ok(loaded) if !loaded.is_empty() => {
-                            let min_x = loaded.iter().map(|o| o.x).fold(f64::INFINITY, f64::min);
-                            let min_y = loaded.iter().map(|o| o.y).fold(f64::INFINITY, f64::min);
-                            let base_x = if self.items.is_empty() { 0.0 } else { get_total_bounds(&self.items).max_x + 3.0 };
-                            let count = loaded.len();
-                            for mut obj in loaded {
-                                obj.x = ((base_x + (obj.x - min_x)) * 100.0).round() / 100.0;
-                                obj.y = ((obj.y - min_y) * 100.0).round() / 100.0;
-                                obj.name = format!("SVG #{} ({:.1}×{:.1} мм)", self.items.len() + 1, obj.w, obj.h);
-                                self.items.push(obj);
+                            Ok(loaded) if !loaded.is_empty() => {
+                                let min_x = loaded.iter().map(|o| o.x).fold(f64::INFINITY, f64::min);
+                                let min_y = loaded.iter().map(|o| o.y).fold(f64::INFINITY, f64::min);
+                                let base_x = if self.items.is_empty() { 0.0 } else { get_total_bounds(&self.items).max_x + 3.0 };
+                                let count = loaded.len();
+                                for mut obj in loaded {
+                                    obj.x = ((base_x + (obj.x - min_x)) * 100.0).round() / 100.0;
+                                    obj.y = ((obj.y - min_y) * 100.0).round() / 100.0;
+                                    obj.name = format!("SVG #{} ({:.1}×{:.1} мм)", self.items.len() + 1, obj.w, obj.h);
+                                    self.items.push(obj);
+                                }
+                                self.selected_idx = Some(self.items.len() - 1);
+                                self.ui_msg = format!("Загружено из SVG: {} дет.", count);
                             }
-                            self.selected_idx = Some(self.items.len() - 1);
-                            self.ui_msg = format!("Загружено из SVG: {} дет.", count);
+                            Ok(_) => self.ui_msg = "В SVG не найдено контуров".to_string(),
+                            Err(e) => self.ui_msg = e,
                         }
-                        Ok(_) => self.ui_msg = "В SVG не найдено контуров".to_string(),
-                        Err(e) => self.ui_msg = e,
-                    },
+                    }
                     Err(e) => self.ui_msg = format!("Ошибка чтения файла: {}", e),
                 }
             }
         }
+
 
         fn save_plt_dialog(&mut self) {
             if self.items.is_empty() {
