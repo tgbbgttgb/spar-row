@@ -7,15 +7,13 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
     let b = get_total_bounds(items);
     let out_w = sheet_w_mm.max(b.max_x).max(1.0);
     let out_h = sheet_h_mm.max(b.max_y).max(1.0);
-    let rect_x = if flip_x { out_w - sheet_w_mm } else { 0.0 };
 
     let mut svg = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n\
-        <svg xmlns=\"http://w3.org\" width=\"{:.3}mm\" height=\"{:.3}mm\" viewBox=\"0 0 {:.3} {:.3}\">\n\
-          <rect x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"none\" stroke=\"#1E88E5\" stroke-width=\"0.2\" stroke-dasharray=\"2,2\"/>\n",
-        out_w, out_h, out_w, out_h,
-        rect_x, out_h - sheet_h_mm, sheet_w_mm, sheet_h_mm
+        <svg xmlns=\"http://w3.org\" width=\"{:.4}mm\" height=\"{:.4}mm\" viewBox=\"0 0 {:.4} {:.4}\">\n",
+        out_w, out_h, out_w, out_h
     );
+
 
     for (idx, obj) in items.iter().enumerate() {
         let mut d_str = String::new();
