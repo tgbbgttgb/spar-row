@@ -400,13 +400,14 @@ pub fn write_layout_to_clipboard(
             return Err("Не удалось финализировать метафайл EMF.".to_string());
         }
 
-        if OpenClipboard(HWND::default()).is_err() {
+               if OpenClipboard(HWND::default()).is_err() {
             return Err("Не удалось открыть буфер обмена для записи.".to_string());
         }
         let _ = EmptyClipboard();
-        let _ = SetClipboardData(CF_ENHMETAFILE_ID, HANDLE(hemf.0));
 
         if !svg_text.is_empty() {
+            // При включённом режиме SVG кладем только гладкий векторный image/svg+xml (точность 0.0001 мм)
+            let _ = DeleteObject(hemf);
             let fmt_name: Vec<u16> = "image/svg+xml\0".encode_utf16().collect();
             let cf_svg = RegisterClipboardFormatW(PCWSTR(fmt_name.as_ptr()));
             if cf_svg != 0 {
@@ -421,8 +422,11 @@ pub fn write_layout_to_clipboard(
                     }
                 }
             }
+        } else {
+            let _ = SetClipboardData(CF_ENHMETAFILE_ID, HANDLE(hemf.0));
         }
         let _ = CloseClipboard();
+
     }
     Ok(())
 }
