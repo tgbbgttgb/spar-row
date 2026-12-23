@@ -4,11 +4,12 @@ use std::ffi::c_void;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    CloseEnhMetaFile, CreateEnhMetaFileW, DeleteObject, GetDC, GetDeviceCaps,
+    CloseEnhMetaFile, CreateEnhMetaFileW, DeleteEnhMetaFile, DeleteObject, GetDC, GetDeviceCaps,
     GetEnhMetaFileBits, GetStockObject, Polygon, Polyline, ReleaseDC, SelectObject,
     CreatePen, ENHMETAHEADER, HENHMETAFILE, LOGPIXELSX, LOGPIXELSY, MM_ANISOTROPIC,
     NULL_BRUSH, PS_SOLID, SetMapMode, SetViewportExtEx, SetWindowExtEx,
 };
+
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
@@ -405,9 +406,9 @@ pub fn write_layout_to_clipboard(
         }
         let _ = EmptyClipboard();
 
-        if !svg_text.is_empty() {
+                if !svg_text.is_empty() {
             // При включённом режиме SVG кладем только гладкий векторный image/svg+xml (точность 0.0001 мм)
-            let _ = DeleteObject(hemf);
+            let _ = DeleteEnhMetaFile(hemf);
             let fmt_name: Vec<u16> = "image/svg+xml\0".encode_utf16().collect();
             let cf_svg = RegisterClipboardFormatW(PCWSTR(fmt_name.as_ptr()));
             if cf_svg != 0 {
@@ -426,7 +427,7 @@ pub fn write_layout_to_clipboard(
             let _ = SetClipboardData(CF_ENHMETAFILE_ID, HANDLE(hemf.0));
         }
         let _ = CloseClipboard();
-
     }
+
     Ok(())
 }
