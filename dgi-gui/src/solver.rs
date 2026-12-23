@@ -29,27 +29,25 @@ impl log::Log for SparrowLogCapture {
     fn enabled(&self, _metadata: &Metadata) -> bool {
         true
     }
-    fn log(&self, record: &Record) {
+        fn log(&self, record: &Record) {
         let msg = record.args().to_string();
-        if msg.contains("evals") || msg.contains("it/s") {
-            let parts: Vec<&str> = msg.split_whitespace().collect();
-            for (i, w) in parts.iter().enumerate() {
-                if w.contains("evals/s") || w.contains("it/s") {
-                    let val = if *w == "evals/s" || *w == "it/s" {
-                        i.checked_sub(1).and_then(|idx| parts.get(idx)).copied().unwrap_or("")
-                    } else {
-                        w.trim_end_matches("evals/s").trim_end_matches("it/s")
-                    };
-                    if !val.is_empty() {
-                        if let Some(lock) = LAST_EVAL_RATE.get() {
-                            *lock.lock().unwrap() = format!("{} evals/s", val);
-                        }
-                        return;
-                    }
+        if let Some(pos) = msg.find("evals/s") {
+            let after = msg[pos + "evals/s".len()..].trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+            let val = after.split_whitespace().next().unwrap_or("").trim_end_matches([',', ';', ')']);
+            let final_val = if !val.is_empty() && val.chars().next().unwrap().is_ascii_digit() {
+                val
+            } else {
+                msg[..pos].trim_end().split_whitespace().last().unwrap_or("")
+            };
+            if !final_val.is_empty() {
+                if let Some(lock) = LAST_EVAL_RATE.get() {
+                    *lock.lock().unwrap() = format!("{} evals/s", final_val);
                 }
             }
         }
     }
+
+    
     fn flush(&self) {}
 }
 
