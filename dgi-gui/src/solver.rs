@@ -31,21 +31,20 @@ impl log::Log for SparrowLogCapture {
     }
     fn log(&self, record: &Record) {
         let msg = record.args().to_string();
-        if msg.contains("evals/s") || msg.contains("it/s") {
-            for word in msg.split_whitespace() {
-                if word.ends_with("evals/s") || word.ends_with("it/s") {
-                    if let Some(lock) = LAST_EVAL_RATE.get() {
-                        *lock.lock().unwrap() = word.to_string();
-                    }
-                    return;
-                }
-            }
-            if let Some(idx) = msg.find("evals/s") {
-                let prefix = msg[..idx].trim_end();
-                let token = prefix.split_whitespace().last().unwrap_or("");
-                if !token.is_empty() {
-                    if let Some(lock) = LAST_EVAL_RATE.get() {
-                        *lock.lock().unwrap() = format!("{} evals/s", token);
+        if msg.contains("evals") || msg.contains("it/s") {
+            let parts: Vec<&str> = msg.split_whitespace().collect();
+            for (i, w) in parts.iter().enumerate() {
+                if w.contains("evals/s") || w.contains("it/s") {
+                    let val = if *w == "evals/s" || *w == "it/s" {
+                        i.checked_sub(1).and_then(|idx| parts.get(idx)).copied().unwrap_or("")
+                    } else {
+                        w.trim_end_matches("evals/s").trim_end_matches("it/s")
+                    };
+                    if !val.is_empty() {
+                        if let Some(lock) = LAST_EVAL_RATE.get() {
+                            *lock.lock().unwrap() = format!("{} evals/s", val);
+                        }
+                        return;
                     }
                 }
             }
@@ -57,10 +56,11 @@ impl log::Log for SparrowLogCapture {
 fn init_sparrow_logger() {
     LAST_EVAL_RATE.get_or_init(|| {
         let _ = log::set_boxed_logger(Box::new(SparrowLogCapture));
-        log::set_max_level(LevelFilter::Debug);
+        log::set_max_level(LevelFilter::Trace);
         Mutex::new(String::new())
     });
 }
+
 
 struct GuiTerminator {
     stop_flag: Arc<AtomicBool>,
