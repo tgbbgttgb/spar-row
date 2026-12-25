@@ -311,23 +311,7 @@ unsafe fn read_emf_inner(bezier_steps: usize) -> Result<Vec<Vec<Pt>>, String> {
         return Err("В метафайле EMF не найдено векторных линий или кривых.".to_string());
     }
 
-    // Переворачиваем ось Y из экранных координат Windows (сверху вниз) в систему холста (снизу вверх)
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for poly in &paths {
-        for pt in poly {
-            min_y = min_y.min(pt.y);
-            max_y = max_y.max(pt.y);
-        }
-    }
-    if min_y.is_finite() {
-        for poly in &mut paths {
-            for pt in poly {
-                pt.y = max_y - (pt.y - min_y);
-            }
-        }
-    }
-
+    
     Ok(paths)
 }
 fn mul_xform(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
