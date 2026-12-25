@@ -1,5 +1,5 @@
 use crate::model::AppSettings;
-use serialport::{DataBits, FlowControl, Parity, StopBits};
+use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,7 +46,7 @@ impl PlotterController {
         self.is_paused.store(false, Ordering::Relaxed);
         self.is_aborted.store(false, Ordering::Relaxed);
         *self.progress.lock().unwrap() = 0.0;
-        *self.status.lock().unwrap() = format!("Подключение к {}...", settings.com_port);
+        *self.status.lock().unwrap() = format!("Сброс и открытие {}...", settings.com_port);
 
         let ctrl = self.clone();
         thread::spawn(move || {
@@ -68,7 +68,7 @@ impl PlotterController {
                 .stop_bits(stop_bits)
                 .parity(parity)
                 .flow_control(flow)
-                .timeout(Duration::from_millis(200))
+                .timeout(Duration::from_millis(500))
                 .open();
 
             let mut port = match port_res {
@@ -80,6 +80,9 @@ impl PlotterController {
                 }
             };
 
+            // Принудительная переинициализация COM-порта и линий DTR/RTS перед каждой резкой
+            reinit_serial_port(&mut port);
+
             let cmds: Vec<&str> = hpgl.split(';').filter(|s| !s.is_empty()).collect();
             let total = cmds.len().max(1);
 
@@ -87,6 +90,7 @@ impl PlotterController {
                 if ctrl.is_aborted.load(Ordering::Relaxed) {
                     let _ = port.write_all(b"PU;IN;");
                     let _ = port.flush();
+                    close_serial_port(port);
                     *ctrl.status.lock().unwrap() = "Остановлено!".to_string();
                     ctrl.is_sending.store(false, Ordering::Relaxed);
                     return;
@@ -97,19 +101,49 @@ impl PlotterController {
 
                 let chunk = format!("{};", cmd);
                 if let Err(e) = port.write_all(chunk.as_bytes()) {
+                    close_serial_port(port);
                     *ctrl.status.lock().unwrap() = format!("Ошибка записи: {}", e);
                     ctrl.is_sending.store(false, Ordering::Relaxed);
                     return;
                 }
+
+                // Небольшая пауза каждые 16 команд, чтобы не переполнить внутренний буфер плоттера
+                if idx % 16 == 15 {
+                    let _ = port.flush();
+                    thread::sleep(Duration::from_millis(2));
+                }
+
                 let pct = ((idx + 1) as f32) / (total as f32);
                 *ctrl.progress.lock().unwrap() = pct;
                 *ctrl.status.lock().unwrap() = format!("Отправка: {:.0}% ({}/{})", pct * 100.0, idx + 1, total);
             }
 
             let _ = port.flush();
+            thread::sleep(Duration::from_millis(80));
+            close_serial_port(port);
+
             *ctrl.progress.lock().unwrap() = 1.0;
             *ctrl.status.lock().unwrap() = "Резка завершена (100%)".to_string();
             ctrl.is_sending.store(false, Ordering::Relaxed);
         });
     }
+}
+
+fn reinit_serial_port(port: &mut Box<dyn SerialPort>) {
+    let _ = port.clear(ClearBuffer::All);
+    let _ = port.write_data_terminal_ready(false);
+    let _ = port.write_request_to_send(false);
+    thread::sleep(Duration::from_millis(40));
+    let _ = port.write_data_terminal_ready(true);
+    let _ = port.write_request_to_send(true);
+    let _ = port.clear(ClearBuffer::All);
+    thread::sleep(Duration::from_millis(30));
+}
+
+fn close_serial_port(mut port: Box<dyn SerialPort>) {
+    let _ = port.clear(ClearBuffer::All);
+    let _ = port.write_data_terminal_ready(false);
+    let _ = port.write_request_to_send(false);
+    thread::sleep(Duration::from_millis(40));
+    drop(port);
 }
