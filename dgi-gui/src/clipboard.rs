@@ -486,7 +486,7 @@ pub fn write_layout_to_clipboard(
         let mm_to_pt = 72.0 / 25.4;
         let w_pt = w_mm * mm_to_pt;
         let h_pt = h_mm * mm_to_pt;
-        let mut svg_text = if as_svg {
+                let mut svg_text = if as_svg {
             format!(
                 "<?xml version=\"1.0\" standalone=\"no\"?>\n\
                 <!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://w3.org\">\n\
@@ -533,16 +533,23 @@ pub fn write_layout_to_clipboard(
                     let _ = Polygon(hdc_emf, &pts_emf);
                     if as_svg {
                         d_svg.push_str("Z");
-                        svg_text.push_str(&format!("  <path d=\"{}\" fill=\"#000000\" stroke=\"none\"/>\n", d_svg.trim()));
+                        svg_text.push_str(&format!(
+                            "  <path d=\"{}\" fill=\"#000000\" stroke=\"none\"/>\n",
+                            d_svg.trim()
+                        ));
                     }
                 } else {
                     let _ = Polyline(hdc_emf, &pts_emf);
                     if as_svg {
-                        svg_text.push_str(&format!("  <path d=\"{}\" fill=\"none\" stroke="#000000\" stroke-width=\"0.5"/>\n", d_svg.trim()));
+                        svg_text.push_str(&format!(
+                            "  <path d=\"{}\" fill=\"none\" stroke=\"#000000\" stroke-width=\"0.5\"/>\n",
+                            d_svg.trim()
+                        ));
                     }
                 }
             }
         }
+
 
         if as_svg {
             svg_text.push_str("</g>\n</svg>\n");
