@@ -5,16 +5,18 @@ use std::f64::consts::PI;
 
 pub fn export_items_to_svg(items: &[CutItem], _sheet_w_mm: f64, _sheet_h_mm: f64, flip_x: bool) -> String {
     let b = get_total_bounds(items);
-    let out_w = b.obj_w.max(1.0);
-    let out_h = b.obj_h.max(1.0);
+    let mm_to_pt = 72.0 / 25.4;
+    let out_w_pt = (b.obj_w * mm_to_pt).max(1.0);
+    let out_h_pt = (b.obj_h * mm_to_pt).max(1.0);
 
     let mut svg = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n\
-        <svg xmlns=\"http://w3.org\" width=\"{:.4}mm\" height=\"{:.4}mm\" viewBox=\"0 0 {:.4} {:.4}\">\n",
-        out_w, out_h, out_w, out_h
+        "<?xml version=\"1.0\" standalone=\"no\"?>\n\
+        <!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n\
+        <svg stroke-width=\"0.501\" stroke-linejoin=\"bevel\" fill-rule=\"evenodd\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" overflow=\"visible\" width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {:.3} {:.3}\">\n\
+        <g id=\"Layer 1\" fill=\"none\" stroke=\"#000000\" stroke-width=\"0.5\">\n",
+        out_w_pt, out_h_pt, out_w_pt, out_h_pt
     );
 
-    let mut path_idx = 0usize;
     for obj in items {
         for poly in &obj.paths {
             if poly.len() < 2 {
@@ -22,28 +24,24 @@ pub fn export_items_to_svg(items: &[CutItem], _sheet_w_mm: f64, _sheet_h_mm: f64
             }
             let mut d_str = String::new();
             for (i, pt) in poly.iter().enumerate() {
-                let raw_x = (obj.x + pt.x) - b.min_x;
-                let raw_y = (obj.y + pt.y) - b.min_y;
-                let sx = if flip_x { out_w - raw_x } else { raw_x };
-                let sy = out_h - raw_y;
-                d_str.push_str(&format!("{}{:.4} {:.4} ", if i == 0 { "M " } else { "L " }, sx, sy));
+                let raw_x_pt = ((obj.x + pt.x) - b.min_x) * mm_to_pt;
+                let raw_y_pt = ((obj.y + pt.y) - b.min_y) * mm_to_pt;
+                let sx = if flip_x { out_w_pt - raw_x_pt } else { raw_x_pt };
+                let sy = out_h_pt - raw_y_pt;
+                d_str.push_str(&format!("{}{:.3} {:.3} ", if i == 0 { "M " } else { "L " }, sx, sy));
             }
             let first = poly[0];
             let last = *poly.last().unwrap();
             if poly.len() >= 3 && (first.x - last.x).abs() < 0.05 && (first.y - last.y).abs() < 0.05 {
                 d_str.push_str("Z");
             }
-            path_idx += 1;
-            svg.push_str(&format!(
-                "  <path id=\"path_{}\" d=\"{}\" fill=\"none\" stroke=\"#000000\" stroke-width=\"0.01\"/>\n",
-                path_idx,
-                d_str.trim()
-            ));
+            svg.push_str(&format!("  <path d=\"{}\"/>\n", d_str.trim()));
         }
     }
-    svg.push_str("</svg>\n");
+    svg.push_str("</g>\n</svg>\n");
     svg
 }
+
 
 
 
