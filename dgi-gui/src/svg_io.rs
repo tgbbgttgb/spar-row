@@ -11,9 +11,9 @@ pub fn export_items_to_svg(items: &[CutItem], _sheet_w_mm: f64, _sheet_h_mm: f64
 
     let mut svg = format!(
         "<?xml version=\"1.0\" standalone=\"no\"?>\n\
-        <!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n\
-        <svg stroke-width=\"0.501\" stroke-linejoin=\"bevel\" fill-rule=\"evenodd\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" overflow=\"visible\" width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {:.3} {:.3}\">\n\
-        <g id=\"Layer 1\" fill=\"none\" stroke=\"#000000\" stroke-width=\"0.5\">\n",
+        <!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://w3.org\">\n\
+        <svg stroke-width=\"0.501\" stroke-linejoin=\"bevel\" fill-rule=\"evenodd\" xmlns:xlink=\"http://w3.org\" xmlns=\"http://w3.org\" version=\"1.1\" overflow=\"visible\" width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {:.3} {:.3}\">\n\
+        <g id=\"Layer 1\">\n",
         out_w_pt, out_h_pt, out_w_pt, out_h_pt
     );
 
@@ -32,15 +32,25 @@ pub fn export_items_to_svg(items: &[CutItem], _sheet_w_mm: f64, _sheet_h_mm: f64
             }
             let first = poly[0];
             let last = *poly.last().unwrap();
-            if poly.len() >= 3 && (first.x - last.x).abs() < 0.05 && (first.y - last.y).abs() < 0.05 {
+            let is_closed = poly.len() >= 3 && (first.x - last.x).abs() < 0.05 && (first.y - last.y).abs() < 0.05;
+            if is_closed {
                 d_str.push_str("Z");
+                svg.push_str(&format!(
+                    "  <path d=\"{}\" fill=\"#000000\" stroke=\"none\"/>\n",
+                    d_str.trim()
+                ));
+            } else {
+                svg.push_str(&format!(
+                    "  <path d=\"{}\" fill=\"none\" stroke=\"#000000\" stroke-width=\"0.5\"/>\n",
+                    d_str.trim()
+                ));
             }
-            svg.push_str(&format!("  <path d=\"{}\"/>\n", d_str.trim()));
         }
     }
     svg.push_str("</g>\n</svg>\n");
     svg
 }
+
 
 
 
