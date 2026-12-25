@@ -1,10 +1,18 @@
 use crate::model::AppSettings;
-use serialport::{ClearBuffer, DataBits, FlowControl, Parity, StopBits};
+use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+struct ActiveConnection {
+    port_name: String,
+    baud_rate: u32,
+    parity: String,
+    flow_control: String,
+    port: Box<dyn SerialPort>,
+}
 
 #[derive(Clone)]
 pub struct PlotterController {
@@ -13,6 +21,7 @@ pub struct PlotterController {
     pub is_aborted: Arc<AtomicBool>,
     pub progress: Arc<Mutex<f32>>,
     pub status: Arc<Mutex<String>>,
+    conn: Arc<Mutex<Option<ActiveConnection>>>,
 }
 
 impl PlotterController {
@@ -23,6 +32,7 @@ impl PlotterController {
             is_aborted: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(Mutex::new(0.0)),
             status: Arc::new(Mutex::new("Ожидание отправки (0%)".to_string())),
+            conn: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -46,70 +56,82 @@ impl PlotterController {
         self.is_paused.store(false, Ordering::Relaxed);
         self.is_aborted.store(false, Ordering::Relaxed);
         *self.progress.lock().unwrap() = 0.0;
-        *self.status.lock().unwrap() = format!("Подключение к {}...", settings.com_port);
+        *self.status.lock().unwrap() = format!("Подготовка {}...", settings.com_port);
 
         let ctrl = self.clone();
         thread::spawn(move || {
-            let data_bits = if settings.data_bits == 7 { DataBits::Seven } else { DataBits::Eight };
-            let stop_bits = if settings.stop_bits == 2 { StopBits::Two } else { StopBits::One };
-            let parity = match settings.parity.as_str() {
-                "Odd" => Parity::Odd,
-                "Even" => Parity::Even,
-                _ => Parity::None,
-            };
-            let flow = if settings.flow_control == "RTS/CTS" {
-                FlowControl::Hardware
-            } else {
-                FlowControl::None
+            let mut guard = ctrl.conn.lock().unwrap();
+
+            // Проверяем, совпадает ли уже открытый порт с текущими настройками
+            let need_open = match guard.as_ref() {
+                Some(c) => {
+                    c.port_name != settings.com_port
+                        || c.baud_rate != settings.baud_rate
+                        || c.parity != settings.parity
+                        || c.flow_control != settings.flow_control
+                }
+                None => true,
             };
 
-            // 2 попытки открытия порта на случай, если драйвер ещё освобождает дескриптор
-            let mut port_opt = None;
-            let mut last_err = String::new();
-            for attempt in 0..2 {
+            if need_open {
+                // Закрываем старый порт только если пользователь выбрал другой COM-порт или скорость
+                *guard = None;
+                thread::sleep(Duration::from_millis(50));
+
+                let data_bits = if settings.data_bits == 7 { DataBits::Seven } else { DataBits::Eight };
+                let stop_bits = if settings.stop_bits == 2 { StopBits::Two } else { StopBits::One };
+                let parity = match settings.parity.as_str() {
+                    "Odd" => Parity::Odd,
+                    "Even" => Parity::Even,
+                    _ => Parity::None,
+                };
+                let flow = if settings.flow_control == "RTS/CTS" {
+                    FlowControl::Hardware
+                } else {
+                    FlowControl::None
+                };
+
                 match serialport::new(&settings.com_port, settings.baud_rate)
                     .data_bits(data_bits)
                     .stop_bits(stop_bits)
                     .parity(parity)
                     .flow_control(flow)
-                    .timeout(Duration::from_millis(500))
+                    .timeout(Duration::from_millis(1000))
                     .open()
                 {
-                    Ok(p) => {
-                        port_opt = Some(p);
-                        break;
+                    Ok(mut p) => {
+                        let _ = p.write_data_terminal_ready(true);
+                        let _ = p.write_request_to_send(true);
+                        let _ = p.clear(ClearBuffer::All);
+                        thread::sleep(Duration::from_millis(30));
+                        *guard = Some(ActiveConnection {
+                            port_name: settings.com_port.clone(),
+                            baud_rate: settings.baud_rate,
+                            parity: settings.parity.clone(),
+                            flow_control: settings.flow_control.clone(),
+                            port: p,
+                        });
                     }
                     Err(e) => {
-                        last_err = e.to_string();
-                        if attempt == 0 {
-                            thread::sleep(Duration::from_millis(200));
-                        }
+                        *ctrl.status.lock().unwrap() = format!("Ошибка открытия {}: {}", settings.com_port, e);
+                        ctrl.is_sending.store(false, Ordering::Relaxed);
+                        return;
                     }
                 }
             }
 
-            let mut port = match port_opt {
-                Some(p) => p,
-                None => {
-                    *ctrl.status.lock().unwrap() = format!("Ошибка порта {}: {}", settings.com_port, last_err);
-                    ctrl.is_sending.store(false, Ordering::Relaxed);
-                    return;
-                }
-            };
-
-            // Держим DTR/RTS постоянно в true и очищаем только буферы данных, не сбрасывая линию!
-            let _ = port.write_data_terminal_ready(true);
-            let _ = port.write_request_to_send(true);
-            let _ = port.clear(ClearBuffer::All);
-            thread::sleep(Duration::from_millis(25));
+            let active = guard.as_mut().unwrap();
+            let _ = active.port.write_data_terminal_ready(true);
+            let _ = active.port.write_request_to_send(true);
+            let _ = active.port.clear(ClearBuffer::Output);
 
             let cmds: Vec<&str> = hpgl.split(';').filter(|s| !s.is_empty()).collect();
             let total = cmds.len().max(1);
 
             for (idx, cmd) in cmds.iter().enumerate() {
                 if ctrl.is_aborted.load(Ordering::Relaxed) {
-                    let _ = port.write_all(b"PU;IN;");
-                    let _ = port.flush();
+                    let _ = active.port.write_all(b"PU;IN;");
+                    let _ = active.port.flush();
                     *ctrl.status.lock().unwrap() = "Остановлено!".to_string();
                     ctrl.is_sending.store(false, Ordering::Relaxed);
                     return;
@@ -119,14 +141,16 @@ impl PlotterController {
                 }
 
                 let chunk = format!("{};", cmd);
-                if let Err(e) = port.write_all(chunk.as_bytes()) {
+                if let Err(e) = active.port.write_all(chunk.as_bytes()) {
+                    // При сбое записи сбрасываем кэшированный дескриптор, чтобы следующий запуск переоткрыл порт
+                    *guard = None;
                     *ctrl.status.lock().unwrap() = format!("Ошибка записи: {}", e);
                     ctrl.is_sending.store(false, Ordering::Relaxed);
                     return;
                 }
 
                 if idx % 16 == 15 {
-                    let _ = port.flush();
+                    let _ = active.port.flush();
                     thread::sleep(Duration::from_millis(2));
                 }
 
@@ -135,12 +159,10 @@ impl PlotterController {
                 *ctrl.status.lock().unwrap() = format!("Отправка: {:.0}% ({}/{})", pct * 100.0, idx + 1, total);
             }
 
-            let _ = port.flush();
-            thread::sleep(Duration::from_millis(50));
-            drop(port);
-
+            let _ = active.port.flush();
+            // НЕ закрываем порт (не вызываем drop), чтобы USB-COM адаптер оставался активным!
             *ctrl.progress.lock().unwrap() = 1.0;
-            *ctrl.status.lock().unwrap() = "Резка завершена (100%)".to_string();
+            *ctrl.status.lock().unwrap() = format!("Резка завершена ({} активен)", settings.com_port);
             ctrl.is_sending.store(false, Ordering::Relaxed);
         });
     }
