@@ -152,35 +152,56 @@ pub fn split_paths_into_items(paths: &[Vec<Pt>], base_x: f64, base_y: f64, defau
     res
 }
 
-pub fn generate_hpgl(items: &[CutItem], scale_factor: f64, offset_mm: f64, overcut_mm: f64) -> String {
+pub fn generate_hpgl(items: &[CutItem], scale: f64, offset_mm: f64, overcut_mm: f64, flip_x: bool) -> String {
+    if items.is_empty() {
+        return "IN;".to_string();
+    }
+    let b = crate::model::get_total_bounds(items);
+    let max_x = b.max_x;
     let mut out = String::from("IN;SP1;");
+
     for obj in items {
         for poly in &obj.paths {
             if poly.len() < 2 {
                 continue;
             }
-            let mut abs_poly: Vec<Pt> = poly.iter().map(|pt| Pt { x: obj.x + pt.x, y: obj.y + pt.y }).collect();
-            if overcut_mm > 0.0 && abs_poly.len() >= 3 {
-                abs_poly = apply_overcut(&abs_poly, overcut_mm);
+            let mut work = poly.clone();
+            if offset_mm.abs() > 1e-5 && work.len() >= 3 {
+                work = offset_closed_polygon(&work, offset_mm);
             }
-            if offset_mm > 0.0 && abs_poly.len() >= 2 {
-                abs_poly = apply_knife_offset(&abs_poly, offset_mm);
+            if overcut_mm > 1e-5 && work.len() >= 3 {
+                let first = work[0];
+                let last = *work.last().unwrap();
+                if (first.x - last.x).abs() < 0.05 && (first.y - last.y).abs() < 0.05 {
+                    let dx = work[1].x - first.x;
+                    let dy = work[1].y - first.y;
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len > 1e-5 {
+                        let k = (overcut_mm / len).min(1.0);
+                        work.push(crate::model::Pt {
+                            x: first.x + dx * k,
+                            y: first.y + dy * k,
+                        });
+                    }
+                }
             }
-            out.push_str(&format!(
-                "PU{},{};",
-                (abs_poly[0].x * scale_factor).round() as i64,
-                (abs_poly[0].y * scale_factor).round() as i64
-            ));
+
+            let map_x = |pt_x: f64| -> i64 {
+                let wx = obj.x + pt_x;
+                let fx = if flip_x { (max_x - wx).max(0.0) } else { wx };
+                (fx * scale).round() as i64
+            };
+            let map_y = |pt_y: f64| -> i64 {
+                ((obj.y + pt_y) * scale).round() as i64
+            };
+
+            out.push_str(&format!("PU{},{};", map_x(work[0].x), map_y(work[0].y)));
             out.push_str("PD");
-            for (idx, pt) in abs_poly.iter().skip(1).enumerate() {
-                if idx > 0 {
+            for (i, pt) in work.iter().skip(1).enumerate() {
+                if i > 0 {
                     out.push(',');
                 }
-                out.push_str(&format!(
-                    "{},{}",
-                    (pt.x * scale_factor).round() as i64,
-                    (pt.y * scale_factor).round() as i64
-                ));
+                out.push_str(&format!("{},{}", map_x(pt.x), map_y(pt.y)));
             }
             out.push(';');
         }
@@ -188,6 +209,7 @@ pub fn generate_hpgl(items: &[CutItem], scale_factor: f64, offset_mm: f64, overc
     out.push_str("PU0,0;");
     out
 }
+
 
 fn apply_overcut(poly: &[Pt], overcut_mm: f64) -> Vec<Pt> {
     let first = poly[0];
