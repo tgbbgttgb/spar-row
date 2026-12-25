@@ -460,11 +460,12 @@ mod app_win {
                             ui.label("Масштаб HPGL (ед./мм):");
                             ui.add(egui::DragValue::new(&mut self.settings.hpgl_scale).speed(0.5).range(1.0..=200.0));
                         });
-                        ui.label("Точка старта ножа (0,0):");
+                                                ui.label("Точка старта ножа (0,0):");
                         ui.horizontal(|ui| {
-                            ui.radio_value(&mut self.settings.flip_x, true, "Справа внизу (DGI)");
                             ui.radio_value(&mut self.settings.flip_x, false, "Слева внизу");
+                            ui.radio_value(&mut self.settings.flip_x, true, "Справа внизу (DGI)");
                         });
+
                         if ui.button("💾 Сохранить настройки (START.INI)").clicked() {
                             match self.settings.save_ini(&self.ini_path) {
                                 Ok(_) => self.ui_msg = "Настройки сохранены в START.INI".to_string(),
