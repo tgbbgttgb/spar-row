@@ -121,6 +121,7 @@ pub fn parse_svg_to_items(svg_text: &str) -> Result<Vec<CutItem>, String> {
     Ok(split_paths_into_items(&all_paths, 0.0, 0.0, true))
 }
 
+
 fn collect_node_paths(
     node: Node,
     parent_mat: [f64; 6],
