@@ -3,10 +3,10 @@ use crate::model::{get_total_bounds, CutItem, Pt};
 use roxmltree::{Document, Node};
 use std::f64::consts::PI;
 
-pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, flip_x: bool) -> String {
+pub fn export_items_to_svg(items: &[CutItem], _sheet_w_mm: f64, _sheet_h_mm: f64, flip_x: bool) -> String {
     let b = get_total_bounds(items);
-    let out_w = sheet_w_mm.max(b.max_x).max(1.0);
-    let out_h = sheet_h_mm.max(b.max_y).max(1.0);
+    let out_w = b.obj_w.max(1.0);
+    let out_h = b.obj_h.max(1.0);
 
     let mut svg = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n\
@@ -14,15 +14,16 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
         out_w, out_h, out_w, out_h
     );
 
-    for (idx, obj) in items.iter().enumerate() {
-        let mut d_str = String::new();
+    let mut path_idx = 0usize;
+    for obj in items {
         for poly in &obj.paths {
             if poly.len() < 2 {
                 continue;
             }
+            let mut d_str = String::new();
             for (i, pt) in poly.iter().enumerate() {
-                let raw_x = obj.x + pt.x;
-                let raw_y = obj.y + pt.y;
+                let raw_x = (obj.x + pt.x) - b.min_x;
+                let raw_y = (obj.y + pt.y) - b.min_y;
                 let sx = if flip_x { out_w - raw_x } else { raw_x };
                 let sy = out_h - raw_y;
                 d_str.push_str(&format!("{}{:.4} {:.4} ", if i == 0 { "M " } else { "L " }, sx, sy));
@@ -30,13 +31,12 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
             let first = poly[0];
             let last = *poly.last().unwrap();
             if poly.len() >= 3 && (first.x - last.x).abs() < 0.05 && (first.y - last.y).abs() < 0.05 {
-                d_str.push_str("Z ");
+                d_str.push_str("Z");
             }
-        }
-        if !d_str.is_empty() {
+            path_idx += 1;
             svg.push_str(&format!(
-                "  <g id=\"part_{}\">\n    <path d=\"{}\" fill=\"none\" fill-rule=\"evenodd\" stroke=\"#000000\" stroke-width=\"0.15\"/>\n  </g>\n",
-                idx + 1,
+                "  <path id=\"path_{}\" d=\"{}\" fill=\"none\" stroke=\"#000000\" stroke-width=\"0.01\"/>\n",
+                path_idx,
                 d_str.trim()
             ));
         }
@@ -44,6 +44,7 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
     svg.push_str("</svg>\n");
     svg
 }
+
 
 
 pub fn parse_svg_to_items(svg_text: &str) -> Result<Vec<CutItem>, String> {
