@@ -260,3 +260,60 @@ fn apply_knife_offset(poly: &[Pt], r: f64) -> Vec<Pt> {
     }
     if res.len() >= 2 { res } else { poly.to_vec() }
 }
+fn offset_closed_polygon(poly: &[crate::model::Pt], offset_mm: f64) -> Vec<crate::model::Pt> {
+    let mut pts = poly.to_vec();
+    let is_closed = pts.len() >= 3
+        && (pts[0].x - pts.last().unwrap().x).abs() < 0.05
+        && (pts[0].y - pts.last().unwrap().y).abs() < 0.05;
+    if is_closed {
+        pts.pop();
+    }
+    let n = pts.len();
+    if n < 3 {
+        return poly.to_vec();
+    }
+
+    let mut area2 = 0.0;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        area2 += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+    }
+    let sign = if area2 >= 0.0 { 1.0 } else { -1.0 };
+
+    let mut out = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let curr = pts[i];
+        let next = pts[(i + 1) % n];
+
+        let (dx1, dy1) = (curr.x - prev.x, curr.y - prev.y);
+        let len1 = (dx1 * dx1 + dy1 * dy1).sqrt().max(1e-9);
+        let (nx1, ny1) = (sign * dy1 / len1, -sign * dx1 / len1);
+
+        let (dx2, dy2) = (next.x - curr.x, next.y - curr.y);
+        let len2 = (dx2 * dx2 + dy2 * dy2).sqrt().max(1e-9);
+        let (nx2, ny2) = (sign * dy2 / len2, -sign * dx2 / len2);
+
+        let (mut bx, mut by) = (nx1 + nx2, ny1 + ny2);
+        let blen = (bx * bx + by * by).sqrt();
+        if blen > 1e-6 {
+            bx /= blen;
+            by /= blen;
+            let dot = (bx * nx1 + by * ny1).max(0.25);
+            let dist = (offset_mm / dot).clamp(-offset_mm.abs() * 4.0, offset_mm.abs() * 4.0);
+            out.push(crate::model::Pt {
+                x: curr.x + bx * dist,
+                y: curr.y + by * dist,
+            });
+        } else {
+            out.push(crate::model::Pt {
+                x: curr.x + nx1 * offset_mm,
+                y: curr.y + ny1 * offset_mm,
+            });
+        }
+    }
+    if is_closed && !out.is_empty() {
+        out.push(out[0]);
+    }
+    out
+}
