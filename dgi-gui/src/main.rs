@@ -413,6 +413,7 @@ mod app_win {
                         }
                     });
                     // Колонка 2: COM-порт DGI OM-60, Оффсет, Отправка
+                                        // Колонка 2: COM-порт DGI OM-60, Оффсет, Отправка
                     cols[1].group(|ui| {
                         ui.heading("3. COM-порт DGI OM-60");
                         ui.horizontal(|ui| {
@@ -459,7 +460,11 @@ mod app_win {
                             ui.label("Масштаб HPGL (ед./мм):");
                             ui.add(egui::DragValue::new(&mut self.settings.hpgl_scale).speed(0.5).range(1.0..=200.0));
                         });
-                        ui.checkbox(&mut self.settings.flip_x, "Ноль справа внизу (инверсия X DGI)");
+                        ui.label("Точка старта ножа (0,0):");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.settings.flip_x, true, "Справа внизу (DGI)");
+                            ui.radio_value(&mut self.settings.flip_x, false, "Слева внизу");
+                        });
                         if ui.button("💾 Сохранить настройки (START.INI)").clicked() {
                             match self.settings.save_ini(&self.ini_path) {
                                 Ok(_) => self.ui_msg = "Настройки сохранены в START.INI".to_string(),
@@ -479,8 +484,8 @@ mod app_win {
                             if ui.button("Обводка габаритов").clicked() && !self.items.is_empty() {
                                 let b = get_total_bounds(&self.items);
                                 let sc = self.settings.hpgl_scale;
-                                let (x0, y0, x1, y1) = ((b.min_x * sc).round() as i64, (b.min_y * sc).round() as i64, (b.max_x * sc).round() as i64, (b.max_y * sc).round() as i64);
-                                self.plotter.send_hpgl(format!("IN;PU{},{};PU{},{};PU{},{};PU{},{};PU{},{};PU0,0;", x0, y0, x1, y0, x1, y1, x0, y1, x0, y0), self.settings.clone());
+                                let (w_sc, h_sc) = ((b.obj_w * sc).round() as i64, (b.obj_h * sc).round() as i64);
+                                self.plotter.send_hpgl(format!("IN;PU0,0;PU{},0;PU{},{};PU0,{};PU0,0;", w_sc, w_sc, h_sc, h_sc), self.settings.clone());
                             }
                         });
                         let sending = self.plotter.is_sending.load(Ordering::Relaxed);
@@ -506,7 +511,8 @@ mod app_win {
                 ui.separator();
                 ui.colored_label(Color32::from_rgb(30, 100, 180), &self.ui_msg);
             });
-            // Центральная панель: Векторный холст DGI OM-60
+
+                        // Центральная панель: Векторный холст DGI OM-60
             egui::CentralPanel::default().show(ctx, |ui| {
                 let b = get_total_bounds(&self.items);
                 ui.horizontal(|ui| {
@@ -560,14 +566,28 @@ mod app_win {
 
                 let target_w = (self.settings.sheet_w_cm * 10.0).max(10.0) as f32;
                 let target_h = (self.settings.sheet_h_cm * 10.0).max(5.0) as f32;
-                let sheet_w = (target_w + 10.0).max(b.max_x as f32 + 10.0).max(50.0);
-                let sheet_h = (target_h + 10.0).max(b.max_y as f32 + 10.0).max(40.0);
+                let sheet_w = (target_w + 10.0).max(b.obj_w as f32 + 10.0).max(50.0);
+                let sheet_h = (target_h + 10.0).max(b.obj_h as f32 + 10.0).max(40.0);
                 let v_scale = (draw_w / sheet_w).min(draw_h / sheet_h) * self.view_zoom;
+                let flip_x = self.settings.flip_x;
 
-                let map_pt = |mm_x: f64, mm_y: f64| -> Pos2 {
-                    let sx = rect.left() + pad_l + self.pan_x + (mm_x as f32) * v_scale;
-                    let sy = rect.bottom() - pad_b + self.pan_y - (mm_y as f32) * v_scale;
+                // Координаты на холсте отсчитываются от точки старта (0,0): справа внизу для DGI, слева внизу для обычного режима
+                let map_pt = |dist_x_mm: f64, dist_y_mm: f64| -> Pos2 {
+                    let sx = if flip_x {
+                        rect.right() - pad_r + self.pan_x - (dist_x_mm as f32) * v_scale
+                    } else {
+                        rect.left() + pad_l + self.pan_x + (dist_x_mm as f32) * v_scale
+                    };
+                    let sy = rect.bottom() - pad_b + self.pan_y - (dist_y_mm as f32) * v_scale;
                     Pos2::new(sx, sy)
+                };
+
+                // Переводим мировые координаты объекта так, чтобы вся группа была прижата прямо к точке старта (0, 0)
+                let obj_to_screen = |wx: f64, wy: f64| -> Pos2 {
+                    let rel_x = (wx - b.min_x).max(0.0);
+                    let rel_y = (wy - b.min_y).max(0.0);
+                    let dist_x = if flip_x { (b.obj_w - rel_x).max(0.0) } else { rel_x };
+                    map_pt(dist_x, rel_y)
                 };
 
                 if resp.clicked_by(egui::PointerButton::Primary) {
@@ -575,8 +595,8 @@ mod app_win {
                         let mut hit_idx = None;
                         let mut best_area = f64::INFINITY;
                         for (idx, obj) in self.items.iter().enumerate() {
-                            let b1 = map_pt(obj.x, obj.y);
-                            let b2 = map_pt(obj.x + obj.w, obj.y + obj.h);
+                            let b1 = obj_to_screen(obj.x, obj.y);
+                            let b2 = obj_to_screen(obj.x + obj.w, obj.y + obj.h);
                             let box_rect = Rect::from_two_pos(b1, b2).expand(3.0);
                             if box_rect.contains(click_pos) {
                                 let area = obj.w * obj.h;
@@ -615,8 +635,8 @@ mod app_win {
                 for (idx, obj) in self.items.iter().enumerate() {
                     let is_sel = self.selected_idx == Some(idx);
                     let pen = if is_sel { pen_sel } else { pen_norm };
-                    let b1 = map_pt(obj.x, obj.y);
-                    let b2 = map_pt(obj.x + obj.w, obj.y + obj.h);
+                    let b1 = obj_to_screen(obj.x, obj.y);
+                    let b2 = obj_to_screen(obj.x + obj.w, obj.y + obj.h);
                     let box_rect = Rect::from_two_pos(b1, b2);
                     painter.rect_stroke(box_rect, 0.0_f32, Stroke::new(1.0_f32, if is_sel { Color32::from_rgba_unmultiplied(229, 57, 53, 110) } else { Color32::from_rgba_unmultiplied(21, 101, 192, 60) }), egui::StrokeKind::Inside);
                     if self.items.len() > 1 {
@@ -624,10 +644,25 @@ mod app_win {
                     }
                     for poly in &obj.paths {
                         for w in poly.windows(2) {
-                            painter.line_segment([map_pt(obj.x + w[0].x, obj.y + w[0].y), map_pt(obj.x + w[1].x, obj.y + w[1].y)], pen);
+                            painter.line_segment([obj_to_screen(obj.x + w[0].x, obj.y + w[0].y), obj_to_screen(obj.x + w[1].x, obj.y + w[1].y)], pen);
                         }
                     }
                 }
+
+                // Красный маркер и стрелка нулевой точки старта ножа (0, 0)
+                let origin = map_pt(0.0, 0.0);
+                let red_pen = Stroke::new(2.2_f32, Color32::RED);
+                let dir_x = if flip_x { -18.0 } else { 18.0 };
+                painter.circle_filled(origin, 4.5, Color32::RED);
+                painter.line_segment([origin, Pos2::new(origin.x + dir_x, origin.y)], red_pen);
+                painter.line_segment([origin, Pos2::new(origin.x, origin.y - 18.0)], red_pen);
+                painter.text(
+                    Pos2::new(origin.x + if flip_x { -6.0 } else { 6.0 }, origin.y - 20.0),
+                    if flip_x { egui::Align2::RIGHT_BOTTOM } else { egui::Align2::LEFT_BOTTOM },
+                    "0,0 СТАРТ",
+                    FontId::proportional(11.0),
+                    Color32::RED,
+                );
 
                 painter.rect_filled(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - pad_b), rect.max), 0.0, Color32::from_rgb(245, 245, 245));
                 painter.rect_filled(Rect::from_min_max(Pos2::new(rect.right() - pad_r, rect.top()), rect.max), 0.0, Color32::from_rgb(245, 245, 245));
@@ -648,8 +683,8 @@ mod app_win {
                         painter.text(Pos2::new(rect.right() - pad_r + 7.0, py), egui::Align2::LEFT_CENTER, format!("{:.0}", ry / 10.0), FontId::proportional(10.0), Color32::BLACK);
                     }
                     ry += 10.0;
-                }
-            });
-        }
-    }
+}
+});
+}
+}
 }
