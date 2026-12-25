@@ -14,7 +14,6 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
         out_w, out_h, out_w, out_h
     );
 
-
     for (idx, obj) in items.iter().enumerate() {
         let mut d_str = String::new();
         for poly in &obj.paths {
@@ -36,7 +35,7 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
         }
         if !d_str.is_empty() {
             svg.push_str(&format!(
-                "  <path id=\"part_{}\" d=\"{}\" fill=\"none\" fill-rule=\"evenodd\" stroke=\"#000000\" stroke-width=\"0.15\"/>\n",
+                "  <g id=\"part_{}\">\n    <path d=\"{}\" fill=\"none\" fill-rule=\"evenodd\" stroke=\"#000000\" stroke-width=\"0.15\"/>\n  </g>\n",
                 idx + 1,
                 d_str.trim()
             ));
@@ -45,6 +44,7 @@ pub fn export_items_to_svg(items: &[CutItem], sheet_w_mm: f64, sheet_h_mm: f64, 
     svg.push_str("</svg>\n");
     svg
 }
+
 
 pub fn parse_svg_to_items(svg_text: &str) -> Result<Vec<CutItem>, String> {
     let cleaned = sanitize_svg_xml(svg_text);
