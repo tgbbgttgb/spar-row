@@ -383,7 +383,8 @@ mod app_win {
 
     impl eframe::App for NesterApp {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-            if let Some(res) = self.nester.result_items.lock().unwrap().take() {
+            let nest_res = self.nester.result_items.lock().unwrap().take();
+            if let Some(res) = nest_res {
                 self.push_undo();
                 self.items = res;
                 self.selected.clear();
@@ -761,15 +762,19 @@ mod app_win {
                 let v_scale = (draw_w / sheet_w).min(draw_h / sheet_h) * self.view_zoom;
                 let flip_x = self.settings.flip_x;
 
+                                let pan_x = self.pan_x;
+                let pan_y = self.pan_y;
+
                 let map_pt = |dist_x_mm: f64, dist_y_mm: f64| -> Pos2 {
                     let sx = if flip_x {
-                        rect.right() - pad_r + self.pan_x - (dist_x_mm as f32) * v_scale
+                        rect.right() - pad_r + pan_x - (dist_x_mm as f32) * v_scale
                     } else {
-                        rect.left() + pad_l + self.pan_x + (dist_x_mm as f32) * v_scale
+                        rect.left() + pad_l + pan_x + (dist_x_mm as f32) * v_scale
                     };
-                    let sy = rect.bottom() - pad_b + self.pan_y - (dist_y_mm as f32) * v_scale;
+                    let sy = rect.bottom() - pad_b + pan_y - (dist_y_mm as f32) * v_scale;
                     Pos2::new(sx, sy)
                 };
+
 
                 let obj_to_screen = |wx: f64, wy: f64| -> Pos2 {
                     let dist_x = if flip_x {
